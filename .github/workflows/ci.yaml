@@ -31,7 +31,8 @@ jobs:
             alloy/rootfs/etc/s6-overlay/s6-rc.d/init-alloy/run \
             alloy/rootfs/etc/s6-overlay/s6-rc.d/alloy/run \
             alloy/rootfs/usr/local/bin/render-alloy-config \
-            tests/test-render.sh
+            tests/test-render.sh \
+            tests/test-docs.sh
 
       - name: Validate AppArmor profile
         run: apparmor_parser -Q -T alloy/apparmor.txt
@@ -55,6 +56,9 @@ jobs:
 
       - name: Test generated configurations
         run: tests/test-render.sh
+
+      - name: Check documentation consistency
+        run: tests/test-docs.sh
 
   build:
     name: Build amd64 and arm64
