@@ -221,11 +221,28 @@ if [[ "${PARSE_HA_LOG_LEVEL}" == "true" ]]; then
 '
 fi
 
+# Two accepted shapes:
+#   key/value   - "level=error", "level:warn", "level: info", ", level=x," (logfmt/bunyan)
+#   bare prefix - "error: something failed" at the very start of the line
+#
+# The bare form is anchored to ^ so it cannot fire on prose ("...returned
+# error: foo" keeps whatever level it already had), and a leading non-level
+# token protects the rest ("s6-rc: info: ..." does not match). Node add-ons
+# commonly use it: onstar2mqtt writes 29.7k such lines/week, and its error/warn
+# ones go to stdout, so journal_priority labelled them info — real warnings
+# invisible to any severity query.
+#
+# \s* after the separator was added at the same time: "level: debug" (space
+# after the colon) previously matched nothing, only "level:debug" did.
+#
+# Lines carrying no level token at all — bare prose, stack-trace continuations,
+# object dumps — still fall back to journal_priority, which on stderr means
+# error regardless of content.
 APP_LEVEL_STAGES=''
 if [[ "${PARSE_APP_LOG_LEVEL}" == "true" ]]; then
     APP_LEVEL_STAGES='
   stage.regex {
-    expression         = "(?:^|[\\s,])level[=:]\"?(?P<app_level>trace|debug|info|warn|warning|error|fatal|panic)\"?(?:[\\s,]|$)"
+    expression         = "(?:(?:^|[\\s,])level[=:]\\s*\"?|^)(?P<app_level>trace|debug|info|warn|warning|error|fatal|panic)\"?(?:[\\s,]|:\\s|$)"
     labels_from_groups = true
   }
 

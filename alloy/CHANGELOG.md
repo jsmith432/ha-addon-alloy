@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.2 - 2026-07-25
+
+### Added
+- `parse_app_log_level` now recognizes the bare-prefix form: a severity at the very start of the line followed by `: `, e.g. `error: request failed`. Many Node-based add-ons log this way and previously matched neither parser, so their `level` came entirely from `journal_priority` — i.e. from whether the line went to stdout or stderr rather than from its content. Observed on one add-on: 29.7k such lines per week, of which the `error`/`warn` ones were written to stdout and therefore labelled `info`, making genuine warnings invisible to any severity-based query. The form is anchored to the start of the line, so prose containing a severity word (`the call returned error: foo`) and lines whose leading token is not a severity (`s6-rc: info: service stopping`) are unaffected.
+
+### Fixed
+- `parse_app_log_level` now accepts whitespace between the separator and the value, so `level: debug` is recognized. Previously only `level:debug` and `level=debug` matched.
+
 ## 1.5.1 - 2026-07-18
 
 ### Fixed

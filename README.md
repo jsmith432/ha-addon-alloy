@@ -107,12 +107,19 @@ Parses embedded lowercase app severities such as:
 level=info
 level=warn
 level:error
+level: error
 level="error"
+error: request failed
+warning: token refresh slow
 ```
+
+The last two are the bare-prefix form: a severity at the very start of the line followed by `: `, common in Node-based add-ons. It is anchored to the start of the line, so `the call returned error: foo` and `s6-rc: info: service stopping` do not match, and a delimiter is required after the token so `errors were encountered` does not either.
 
 Default: `true`.
 
-When matched, this overrides the journald fallback `level`. This fixes add-ons such as CrowdSec where routine LAPI logs contain `level=info` but are written on a stream journald labels as error.
+When matched, this overrides the journald fallback `level`. This fixes add-ons such as CrowdSec where routine LAPI logs contain `level=info` but are written on a stream journald labels as error — and the reverse case, where an add-on's `error:`/`warn:` lines go to stdout and would otherwise be labelled `info`.
+
+Lines with no severity token at all — bare prose, stack-trace continuations, object dumps — still fall back to `journal_priority_as_level`.
 
 Values are normalized as follows: `trace`/`debug` → `debug`, `warn`/`warning` → `warning`, and `fatal`/`panic` → `critical`.
 

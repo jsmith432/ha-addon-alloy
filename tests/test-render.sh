@@ -90,6 +90,15 @@ assert_contains "${TMP_DIR}/plain.alloy" 'regex         = "emerg|alert|crit|crit
 assert_contains "${TMP_DIR}/plain.alloy" 'else if or (eq .app_level \"warn\") (eq .app_level \"warning\") }}warning'
 assert_contains "${TMP_DIR}/plain.alloy" 'else }}critical{{ end }}'
 
+# App-level regex, pinned exactly. It must accept all of:
+#   level=error x | level:debug x | level: debug x | level="warn", x
+#   error: something failed          (bare prefix, line-anchored)
+# and must NOT fire on:
+#   the call returned error: foo     (not at line start, no "level" key)
+#   s6-rc: info: service stopping    (leading token is not a level)
+#   errors were encountered          (terminator required after the token)
+assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "(?:(?:^|[\\s,])level[=:]\\s*\"?|^)(?P<app_level>trace|debug|info|warn|warning|error|fatal|panic)\"?(?:[\\s,]|:\\s|$)"'
+
 for journal_priority in true false; do
     for parse_ha in true false; do
         for parse_app in true false; do

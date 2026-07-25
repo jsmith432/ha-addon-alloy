@@ -130,9 +130,27 @@ Recognized examples:
 level=info
 level=warn
 level:error
+level: error
 level="error"
 level=fatal
+error: something failed
+warning: token refresh slow
 ```
+
+The last two are the bare-prefix form: a severity at the very start of the
+line, followed by `: `. Many Node-based add-ons log this way. It is anchored to
+the start of the line, so it does not fire on prose that merely contains a
+severity word:
+
+```text
+the call returned error: foo     -> no match (not at line start)
+s6-rc: info: service stopping    -> no match (leading token is not a severity)
+errors were encountered          -> no match (needs a delimiter after the token)
+```
+
+Lines carrying no severity token at all — bare prose, stack-trace
+continuations, object dumps — still fall back to `journal_priority_as_level`,
+which labels anything written to stderr as `error` regardless of content.
 
 Recognized values:
 
