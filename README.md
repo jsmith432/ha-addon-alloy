@@ -14,6 +14,7 @@ Maintained fork of [ecohash-co/ha-addon-alloy](https://github.com/ecohash-co/ha-
 * **Automated CI/CD Pipelines**: Automated GitHub Actions workflows for robust linting, configuration testing, and semantic version releases.
 * **Strict AppArmor Security**: Implements a custom AppArmor profile that heavily restricts system calls, ensuring the container runs with least-privilege access and protecting the host environment.
 * **Core Enhancements**: Usage reporting disabled by default, upgraded Alloy versions, whitespace-hardened configurations, and robust log-level normalization options.
+* **Tested Against a Real Alloy**: CI pushes real log lines through the generated pipeline in a running Alloy process and asserts on the labels that come out, in addition to validating every generated configuration.
 
 ## Why use Grafana Alloy?
 
@@ -97,7 +98,7 @@ Default: `true`.
 
 This is useful as a fallback for host/systemd logs that do not include their own severity. Docker/HAOS container logs can be misleading here because stderr is often stamped as `err`, so keep the app-level parsers enabled to override this when a real application severity is present.
 
-Priority synonyms are normalized into `debug`, `info`, `warning`, or `error`, while the original keyword remains available in `journal_priority`.
+Priority synonyms are normalized into `debug`, `info`, `warning`, `error`, or `critical` (`emerg`, `alert`, and `crit` all become `critical`), while the original keyword remains available in `journal_priority`.
 
 ### `parse_app_log_level`
 
@@ -111,9 +112,20 @@ level: error
 level="error"
 error: request failed
 warning: token refresh slow
+s6-rc: info: service legacy-services: starting
+INFO:     Application startup complete
+2026-12-18 14:52:12 WARNING:my.logger:slow response
 ```
 
-The last two are the bare-prefix form: a severity at the very start of the line followed by `: `, common in Node-based add-ons. It is anchored to the start of the line, so `the call returned error: foo` and `s6-rc: info: service stopping` do not match, and a delimiter is required after the token so `errors were encountered` does not either.
+Besides the `level=` key/value form, three line-start forms are recognized:
+
+- **Bare prefix** — a lowercase severity at the very start of the line followed by `: `, common in Node-based add-ons.
+- **s6 prefix** — the same, behind an `s6-*:` program name. Every s6-overlay based add-on prints `s6-rc: info: ...` to stderr when it starts and stops, which journald alone labels as errors.
+- **Uppercase prefix** — `INFO:`, `WARNING:`, `ERROR:` and so on, optionally after a timestamp: the default format of Python's `logging` and of uvicorn.
+
+All three are anchored to the start of the line, so `the call returned error: foo` does not match, any other leading token blocks it (`nginx: info: ...` does not match), and a delimiter is required after the token so `errors were encountered` and `INFORMATION: ...` do not either.
+
+Logs from the OpenThread Border Router add-on use a single bracketed letter (`[N] MeshForwarder-: ...`). That form is mapped for that container only — `[C]` → `critical`, `[W]` → `warning`, `[N]`/`[I]` → `info`, `[D]` → `debug` — because a one-letter marker is too ambiguous to match anywhere else.
 
 Default: `true`.
 
@@ -125,35 +137,41 @@ Values are normalized as follows: `trace`/`debug` → `debug`, `warn`/`warning` 
 
 ### `parse_ha_log_level`
 
-Parses Home Assistant Core and Supervisor Python log levels:
+Parses the leading severity of Python-style log records — a timestamp (or `[bracket]` prefix) followed by an uppercase level:
 
 ```text
-DEBUG, INFO, WARNING, ERROR, CRITICAL
+2026-12-18 10:00:00.000 INFO (MainThread) [homeassistant.core] Starting
+DEBUG, INFO, WARNING, WARN, ERROR, CRITICAL
 ```
 
 Default: `false`.
 
 When enabled, it sets:
 
-- `ha_level` to the original HA level, for example `INFO`
+- `ha_level` to the original level, for example `INFO`
 - `level` to normalized lowercase severity, for example `info`
 
-This makes HA Core/Supervisor application severity override Docker/journald stream priority.
+This makes the application's own severity override Docker/journald stream priority.
 
-The parser only accepts a severity in the leading timestamp-and-level portion of a Core or Supervisor record. Severity words appearing later in the message do not change the label. ANSI color codes around the timestamp and severity are tolerated, and `WARN` is recognized and normalized to `warning`.
+Since 1.6.0 this applies to **every** journal record, not only Home Assistant Core and Supervisor: ESPHome, Music Assistant, Matter Server and any other add-on using this format are covered without listing them. (The option keeps its historical name.)
+
+The parser only accepts a severity in the leading timestamp-and-level portion of a record. Severity words appearing later in the message do not change the label. ANSI color codes around the timestamp and severity are tolerated, and `WARN` is recognized and normalized to `warning`.
 
 Note that the `journal_priority` label always preserves the raw journald priority keyword, so HA/Supervisor records written to stderr keep `journal_priority=error` even after this parser corrects `level`. Alert on `level`, not `journal_priority`.
 
 ### `parse_python_log_containers`
 
-Optional container-name regex fragment that extends the `parse_ha_log_level` parser to additional containers logging Python-style leading severities:
+Optional container-name regex fragment naming additional containers whose multi-line records (tracebacks) `multiline_python_logs` should re-join:
 
 ```yaml
-parse_ha_log_level: true
-parse_python_log_containers: "addon_5c53de3b_esphome|addon_core_matter_server"
+parse_python_log_containers: "app_5c53de3b_esphome|app_d5369777_music_assistant"
 ```
 
-This fixes add-ons such as ESPHome (which uses the same colorlog format as HA Core) and Matter Server shipping routine `INFO`/`WARN` records as `level=error` because they write to stderr. Only letters, digits, and basic regex characters are accepted. Extends both the `parse_ha_log_level` parser and the `multiline_python_logs` joiner.
+Only list containers that log *every* record with a leading timestamp, as HA Core does — the joiner treats any line without one as a continuation of the previous record. Only letters, digits, and basic regex characters are accepted.
+
+Since 1.6.0 this option no longer affects severity parsing: `parse_ha_log_level` covers all containers on its own. It only widens multiline joining.
+
+Container names: Supervisor renamed add-on containers from `addon_<slug>` to `app_<slug>`. Either prefix in this option matches both, so a value written before the rename keeps working. Find the current names in your log backend's `container_name` label.
 
 ### `strip_ansi_colors`
 
@@ -171,7 +189,7 @@ Default: `true`.
 
 Journald stores one entry per stderr line, so a Python traceback from HA Core otherwise arrives as dozens of separate fragment records. A new record starts at the leading timestamp that every real log line carries; continuation lines are appended to the previous record, with a 3-second flush timeout and a 256-line cap.
 
-Applies to the same containers as `parse_ha_log_level` (`homeassistant`, `hassio_supervisor`, plus any `parse_python_log_containers` extension), but works independently of that toggle.
+Applies to `homeassistant` and `hassio_supervisor`, plus any containers named in `parse_python_log_containers`. It works independently of `parse_ha_log_level`.
 
 ### `drop_message_regex`
 
@@ -206,7 +224,7 @@ The complete generated configuration is validated before the Alloy service start
 When all normalization toggles are enabled, the effective `level` label is determined in this order:
 
 1. Generic embedded app severity from `parse_app_log_level`.
-2. HA Core/Supervisor severity from `parse_ha_log_level`.
+2. Leading Python-style severity from `parse_ha_log_level`.
 3. Journald priority fallback from `journal_priority_as_level`.
 
 This keeps useful severity labels for host logs while preventing add-ons from being falsely labeled as errors just because they wrote to stderr.
@@ -229,6 +247,8 @@ unit, hostname, syslog_identifier, transport, container_name, journal_priority, 
 ## Ingress UI
 
 The Grafana Alloy pipeline inspector is fully integrated into Home Assistant. Simply click on the add-on in your sidebar or click **Open Web UI** to view component health, the pipeline DAG, and live-stream logs.
+
+The UI is reachable only through Home Assistant Ingress, which authenticates the user; connections from anywhere else, including other add-on containers, are refused.
 
 ## License
 

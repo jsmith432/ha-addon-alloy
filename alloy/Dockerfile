@@ -5,9 +5,9 @@ FROM alpine:3.23 AS alloy-downloader
 
 ARG TARGETARCH
 ARG BUILD_ARCH
-ARG ALLOY_VERSION=1.17.1
-ARG ALLOY_SHA256_AMD64=b92bfa2815a0a2c51477b4965d1ace3bf2ffc7b841e1361bd4cda6069e8c65bd
-ARG ALLOY_SHA256_ARM64=730d41d959c2e759d088c8b3d2dab6e8fa37b39ab04dd6a6a9ddbcc3eddb5836
+ARG ALLOY_VERSION=1.22.1
+ARG ALLOY_SHA256_AMD64=e4217fa90d5030aa2a1d4ea2b4300b0a4b54f9a11f5e81f2c83e6f1c80376e57
+ARG ALLOY_SHA256_ARM64=9a04e335264053da88349aa0329b0717a6b3e8f52118b417359e6830ef8c5528
 
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 
@@ -32,8 +32,6 @@ FROM ${BUILD_FROM}
 
 ARG BUILD_VERSION=dev
 
-
-
 RUN if command -v apk > /dev/null 2>&1; then \
       apk add --no-cache ca-certificates jq curl nginx; \
     else \
@@ -51,10 +49,16 @@ RUN mkdir -p /etc/alloy /data/alloy \
  && chmod 0755 \
       /etc/s6-overlay/s6-rc.d/init-alloy/run \
       /etc/s6-overlay/s6-rc.d/alloy/run \
+      /etc/s6-overlay/s6-rc.d/nginx/run \
+      /etc/s6-overlay/s6-rc.d/nginx/finish \
       /usr/local/bin/render-alloy-config
 
+# Probe Alloy directly on its loopback listener, NOT the ingress port: nginx
+# on 12345 rewrites every path under the UI prefix, where Alloy's single-page
+# UI answers 200 with index.html for anything — so a probe through it reports
+# healthy no matter what state Alloy is in.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:12345/-/ready > /dev/null || exit 1
+    CMD curl -fsS http://127.0.0.1:12346/-/ready > /dev/null || exit 1
 
 LABEL \
     io.hass.type="app" \

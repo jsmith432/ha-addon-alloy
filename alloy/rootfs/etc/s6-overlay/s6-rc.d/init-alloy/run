@@ -42,4 +42,30 @@ chmod 0600 "${CONFIG_FILE}"
 trap - EXIT
 
 echo " Alloy configuration validated"
+
+# Resolve the ingress path once, for both the nginx and alloy services. The
+# Supervisor can be slow to answer right after boot, so retry; if it never
+# answers, carry on without a prefix — log shipping matters more than the UI.
+#
+# Supervisor deprecated its TCP API for apps in favour of a Unix socket and
+# logs a warning (and raises a repair issue) on every TCP call; use the socket
+# when this Supervisor provides one and fall back to TCP on older ones.
+SUPERVISOR_CURL=()
+if [[ -S "${SUPERVISOR_SOCKET:-}" ]]; then
+    SUPERVISOR_CURL=(--unix-socket "${SUPERVISOR_SOCKET}")
+fi
+INGRESS_URL=$(curl -fsS --max-time 5 --retry 5 --retry-delay 2 --retry-all-errors \
+    "${SUPERVISOR_CURL[@]}" \
+    -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" \
+    http://supervisor/addons/self/info 2>/dev/null \
+    | jq -r '.data.ingress_url // empty' 2>/dev/null || true)
+INGRESS_URL=${INGRESS_URL%/}
+if [[ -n "${INGRESS_URL}" && ! "${INGRESS_URL}" =~ ^/[A-Za-z0-9/_-]+$ ]]; then
+    echo " Ignoring unexpected ingress URL from Supervisor" >&2
+    INGRESS_URL=''
+fi
+if [[ -z "${INGRESS_URL}" ]]; then
+    echo " Ingress URL unavailable: the Alloy UI will not work until the app restarts" >&2
+fi
+printf '%s' "${INGRESS_URL}" > /run/alloy-ingress-url
 echo "-----------------------------------------------------------"

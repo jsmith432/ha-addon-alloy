@@ -25,7 +25,7 @@ Examples:
 
 ```yaml
 loki_url: "http://192.168.1.45:3100/loki/api/v1/push"
-loki_url: "http://10.1.1.31:9428/insert/loki/api/v1/push" # VictoriaLogs
+loki_url: "http://192.168.1.45:9428/insert/loki/api/v1/push" # VictoriaLogs
 ```
 
 Notes:
@@ -101,7 +101,7 @@ Why this exists:
 - Many host/systemd journal entries do not contain an application-level severity in the message body.
 - Journald priority is often the best available severity for host services.
 - Keeping this enabled preserves useful queries such as `level="error"` for logs with no embedded severity.
-- Priority synonyms are normalized into `debug`, `info`, `warning`, or `error`; the original keyword remains in `journal_priority`.
+- Priority synonyms are normalized into `debug`, `info`, `warning`, `error`, or `critical` (`emerg`, `alert`, and `crit` become `critical`); the original keyword remains in `journal_priority`.
 
 Caveat:
 
@@ -135,18 +135,42 @@ level="error"
 level=fatal
 error: something failed
 warning: token refresh slow
+s6-rc: info: service legacy-services: starting
+INFO:     Application startup complete
+2026-12-18 14:52:12 WARNING:my.logger:slow response
 ```
 
-The last two are the bare-prefix form: a severity at the very start of the
-line, followed by `: `. Many Node-based add-ons log this way. It is anchored to
-the start of the line, so it does not fire on prose that merely contains a
-severity word:
+Besides the `level=` key/value form, three line-start forms are recognized:
+
+- **Bare prefix** — a lowercase severity at the very start of the line,
+  followed by `: `. Many Node-based add-ons log this way.
+- **s6 prefix** — the same, behind an `s6-*:` program name. Every s6-overlay
+  based add-on prints `s6-rc: info: ...` lines to stderr when it starts and
+  stops; without this they are all labelled `error`.
+- **Uppercase prefix** — `DEBUG:`, `INFO:`, `WARNING:`, `ERROR:`, `CRITICAL:`,
+  optionally after a timestamp. This is the default format of Python's
+  `logging` module and of uvicorn.
+
+All three are anchored to the start of the line, so they do not fire on prose
+that merely contains a severity word:
 
 ```text
 the call returned error: foo     -> no match (not at line start)
-s6-rc: info: service stopping    -> no match (leading token is not a severity)
+nginx: info: worker started      -> no match (only an s6-* name may precede the severity)
 errors were encountered          -> no match (needs a delimiter after the token)
+INFORMATION: see below           -> no match (the colon must follow the level directly)
 ```
+
+OpenThread Border Router is a special case. Its lines carry a single bracketed
+letter — `[N] MeshForwarder-: ...` — which is too ambiguous to match in
+general, so it is mapped for that add-on's container only:
+
+| Marker | `level` |
+|--------|---------|
+| `[C]` | `critical` |
+| `[W]` | `warning` |
+| `[N]`, `[I]` | `info` |
+| `[D]` | `debug` |
 
 Lines carrying no severity token at all — bare prose, stack-trace
 continuations, object dumps — still fall back to `journal_priority_as_level`,
@@ -173,7 +197,7 @@ Why this exists:
 
 Precedence:
 
-- If a line contains a recognized `level=...` or `level:...`, that value becomes `level`.
+- If a line contains a recognized `level=...` or `level:...`, or starts with one of the prefix forms above, that value becomes `level`.
 - If no embedded app level exists, the existing `level` label is left alone, usually from `journal_priority_as_level`.
 
 Recommended setting:
@@ -183,9 +207,9 @@ Recommended setting:
 
 #### `parse_ha_log_level`
 
-Parses Home Assistant Core and Supervisor Python log levels and writes both labels:
+Parses the leading severity of Python-style log records — a timestamp (or `[bracket]` prefix) followed by an uppercase level, as written by Home Assistant Core, Supervisor, and most Python-based add-ons — and writes both labels:
 
-- `ha_level`: original HA spelling (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`)
+- `ha_level`: original spelling (`DEBUG`, `INFO`, `WARNING`, `WARN`, `ERROR`, `CRITICAL`)
 - `level`: normalized lowercase severity (`debug`, `info`, `warning`, `error`, `critical`)
 
 Default:
@@ -194,16 +218,17 @@ Default:
 parse_ha_log_level: false
 ```
 
-Recognized HA levels:
+Recognized shape:
 
 ```text
-DEBUG, INFO, WARNING, ERROR, CRITICAL
+2026-12-18 10:00:00.000 INFO (MainThread) [homeassistant.core] Starting
+2026-12-18 01:58:40.219 WARN   Controller Node availability changed
 ```
 
 Scope:
 
-- Applies to `homeassistant` and `hassio_supervisor` container logs.
-- Additional containers can be included via `parse_python_log_containers`.
+- Applies to every journal record. Since 1.6.0 there is no container list for severity parsing: ESPHome, Music Assistant, Matter Server and any other add-on logging in this shape are covered automatically, and the `ha_level` label appears on their records too. The option name is historical.
+- Records without a leading timestamp-and-level are left untouched.
 
 Why this exists:
 
@@ -215,27 +240,28 @@ Why this exists:
 
 Recommended setting:
 
-- Enable if you query or alert on `level` for Home Assistant/Supervisor logs.
-- Leave disabled only if you want journald stream priority to remain the sole `level` source for HA Core/Supervisor.
+- Enable if you query or alert on `level`. Python programs log to stderr, so without it nearly all of their routine `INFO` records are labelled `error`.
+- Leave disabled only if you want journald stream priority to remain the `level` source for these records.
 
 #### `parse_python_log_containers`
 
-Optional container-name regex fragment that extends the `parse_ha_log_level` parser to additional containers logging Python-style leading severities.
+Optional container-name regex fragment naming additional containers whose multi-line records `multiline_python_logs` should re-join.
 
 Example:
 
 ```yaml
-parse_ha_log_level: true
-parse_python_log_containers: "addon_5c53de3b_esphome|addon_core_matter_server"
+parse_python_log_containers: "app_5c53de3b_esphome|app_d5369777_music_assistant"
 ```
 
 Why this exists:
 
-- Add-ons such as ESPHome use the same colorlog format as HA Core, and Matter Server logs a leading timestamp and severity; without parsing, their routine `INFO`/`WARN` records ship as `level=error` because they are written to stderr.
+- Add-ons such as ESPHome and Music Assistant use the same log format as HA Core, so their tracebacks are split into one record per line in exactly the same way.
+- Joining cannot be applied to every container: it treats any line without a leading timestamp as a continuation of the previous record, which would glue unrelated lines together for an add-on that mixes formats. List only containers that log *every* record with a leading timestamp.
 
 Notes:
 
-- Extends both the `parse_ha_log_level` parser and the `multiline_python_logs` joiner; it has no effect if both of those are disabled.
+- Since 1.6.0 this option only widens multiline joining. Severity parsing no longer needs it — `parse_ha_log_level` covers all containers. It has no effect when `multiline_python_logs` is disabled.
+- Container names changed: Supervisor renamed add-on containers from `addon_<slug>` to `app_<slug>`. Either prefix in this option matches both generations, so a value written before the rename keeps working. To find a container's current name, look at the `container_name` label in your log backend.
 - Only letters, digits, and the regex characters `_ . - | * + ? ( ) [ ] { } ^ $` are accepted. Anything else fails validation before Alloy starts.
 
 #### `strip_ansi_colors`
@@ -273,7 +299,7 @@ Why this exists:
 
 Scope:
 
-- Applies to `homeassistant` and `hassio_supervisor` container logs, plus any containers added via `parse_python_log_containers` — the same selector as `parse_ha_log_level`, but it works independently of that toggle.
+- Applies to `homeassistant` and `hassio_supervisor` container logs, plus any containers added via `parse_python_log_containers`. It works independently of `parse_ha_log_level`.
 
 Behavior details:
 
@@ -303,7 +329,7 @@ Behavior details:
 - A partial match anywhere in the message drops the record; anchor with `^`/`$` for whole-line matching.
 - Combine multiple patterns with `|`.
 - Dropped records never reach the log backend — prefer tight patterns over broad ones, since there is no way to recover a dropped record later.
-- An invalid regex prevents Alloy from starting; the app validates the generated configuration at startup and logs the error.
+- An invalid regex prevents Alloy from starting: Alloy exits with a `regex compilation error` naming the pattern, and the app restarts in a loop until the option is corrected. Check the app log if no logs arrive after changing this option.
 
 #### `journal_max_age`
 
@@ -343,7 +369,7 @@ Warning:
 When all normalization toggles are enabled, `level` is resolved in this order:
 
 1. `parse_app_log_level` — generic embedded app severity such as `level=info`.
-2. `parse_ha_log_level` — HA Core/Supervisor `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL`.
+2. `parse_ha_log_level` — leading Python-style `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL`.
 3. `journal_priority_as_level` — journald priority fallback for messages without embedded severity.
 
 This keeps useful journald severity for host logs while preventing app logs from being mislabeled because they were written to stderr.
@@ -362,13 +388,15 @@ All journal entries are shipped with these labels when available:
 | `container_name` | Docker container name for add-ons |
 | `journal_priority` | original systemd journal priority keyword when priority parsing is enabled |
 | `level` | normalized severity from app parser, HA parser, or journald fallback |
-| `ha_level` | original HA Core/Supervisor Python level when `parse_ha_log_level` is enabled |
+| `ha_level` | original leading Python-style level (any container) when `parse_ha_log_level` is enabled |
 
 ## Grafana Alloy UI
 
 The Alloy diagnostic UI is fully integrated into Home Assistant via Ingress. Once the add-on is started, a new **Grafana Alloy** link will appear in your Home Assistant sidebar.
 
 Clicking this link will securely open the Alloy UI directly within Home Assistant, requiring no additional network port configurations or separate authentication.
+
+The UI accepts connections only from the Home Assistant Ingress gateway. It cannot be reached directly from the network or from other add-ons.
 
 Use it to inspect component health, view the pipeline DAG, live-stream component logs, and troubleshoot issues.
 
@@ -378,7 +406,8 @@ Use it to inspect component health, view the pipeline DAG, live-stream component
 - **App stops before Alloy starts**: check for a missing URL, incomplete advanced authentication, an unavailable journal mount, or an Alloy validation error.
 - **Authentication rejected**: confirm `advanced_auth`, `auth_type`, and the selected mode's credential fields. Do not place credentials directly in `loki_url`.
 - **App crashes on start**: check the app log for Alloy config errors. Set `log_level: debug` only if needed.
-- **`level="error"` on routine add-on logs**: keep `journal_priority_as_level: true`, but enable `parse_app_log_level` and/or `parse_ha_log_level` so app severity overrides stream priority.
+- **`level="error"` on routine add-on logs**: keep `journal_priority_as_level: true`, but enable `parse_app_log_level` and `parse_ha_log_level` so app severity overrides stream priority. Lines that carry no severity at all (plain prose written to stderr) cannot be corrected and keep the stream's level.
+- **Tracebacks from an add-on arrive one line per record**: add its container to `parse_python_log_containers`.
 - **"timestamp too old" in Loki**: normal on first start if Alloy reads older journal entries; usually resolves once it catches up.
 
 ## Support

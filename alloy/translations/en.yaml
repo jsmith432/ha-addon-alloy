@@ -28,22 +28,26 @@ configuration:
     description: Controls Alloy's own logging verbosity.
   journal_priority_as_level:
     name: Use journal priority as level
-    description: Sets a fallback level label from the systemd journal priority.
+    description: Sets a fallback level label from the systemd journal priority, used when no severity is found in the message itself.
   parse_ha_log_level:
-    name: Parse Home Assistant log levels
-    description: Extracts the leading severity from Core and Supervisor log records.
+    name: Parse Python-style log levels
+    description: >-
+      Extracts the leading "timestamp LEVEL" severity from Home Assistant Core,
+      Supervisor, and any add-on that logs in the same format.
   parse_python_log_containers:
-    name: Additional Python-log containers
-    description: Optional container-name regex (for example addon_5c53de3b_esphome|addon_core_matter_server) also covered by Python-style severity parsing and multiline joining.
+    name: Additional multiline containers
+    description: Optional container-name regex (for example app_5c53de3b_esphome|app_d5369777_music_assistant) whose tracebacks are also re-joined. Severity parsing no longer needs this. The addon_ and app_ prefixes are interchangeable.
   parse_app_log_level:
     name: Parse embedded app log levels
-    description: Extracts severities such as level=info, or a bare prefix like "error:" at the start of a line, from application messages.
+    description: >-
+      Extracts severities such as level=info, or a line-start prefix like
+      "error:", "INFO:" or "s6-rc: info:", from application messages.
   strip_ansi_colors:
     name: Strip ANSI color codes
     description: Removes terminal color escape sequences from log messages before shipping.
   multiline_python_logs:
     name: Join multiline Python logs
-    description: Re-joins Python tracebacks from Home Assistant Core, Supervisor, and additional Python-log containers into single records.
+    description: Re-joins Python tracebacks from Home Assistant Core, Supervisor, and the additional multiline containers into single records.
   drop_message_regex:
     name: Drop messages matching regex
     description: Optional RE2 regex; journal messages matching it are dropped before shipping (for example bluetoothd BLE discovery spam or kernel audit records).

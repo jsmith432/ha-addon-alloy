@@ -1,0 +1,16 @@
+#!/usr/bin/with-contenv bash
+# shellcheck shell=bash
+# Ingress reverse proxy, supervised by s6 as its own service.
+#
+# It used to be started as a background daemon from the alloy run script, so
+# nothing noticed when it died (the UI just stopped answering), and every s6
+# restart of Alloy tried to start a second copy on a port already in use.
+set -euo pipefail
+
+INGRESS_URL=$(cat /run/alloy-ingress-url 2>/dev/null || true)
+
+# INGRESS_URL comes from the Supervisor API and is a path of URL-safe
+# characters; it is validated in init-alloy before being written.
+sed "s|%%INGRESS_URL%%|${INGRESS_URL}|g" /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
+
+exec nginx -g 'daemon off;' -c /etc/nginx/nginx.conf

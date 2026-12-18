@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# Runs after the nginx master exits, before s6 restarts it.
+#
+# If the master dies without shutting down cleanly (OOM kill, SIGKILL), its
+# worker survives as an orphan and keeps the ingress port bound, so every
+# restarted master fails with "bind() ... Address already in use" in a loop.
+# Clear any leftover worker first. The image has no ps/pkill, hence /proc.
+for dir in /proc/[0-9]*; do
+    if grep -qa '^nginx: worker' "${dir}/cmdline" 2>/dev/null; then
+        kill -9 "${dir#/proc/}" 2>/dev/null || true
+    fi
+done
+exit 0

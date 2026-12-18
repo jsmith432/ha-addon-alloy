@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.6.0 - 2026-12-18
+
+### Fixed
+- **Severity parsing silently stopped working for add-ons after the Supervisor container rename.** Supervisor now names add-on containers `app_<slug>` instead of `addon_<slug>`, so an existing `parse_python_log_containers` value such as `addon_5c53de3b_esphome` matched nothing and those add-ons' routine `INFO` records went back to shipping as `level=error`. Either prefix in the option now matches both generations.
+- The container health check always reported healthy. It probed `/-/ready` through the ingress proxy, which rewrites every request under the UI path prefix, where Alloy's single-page UI answers `200` for any path. It now probes Alloy's own listener directly.
+- The ingress proxy (nginx) is now its own supervised service. It was started as an unsupervised background daemon, so a crash went unnoticed and left the UI dead until the app was restarted. The ingress path lookup also retries instead of giving up on the first slow Supervisor response.
+- The app now talks to the Supervisor over its Unix socket when available. Current Supervisor versions deprecate the TCP API for apps, logging a warning and raising a repair issue on every start.
+- Alloy no longer logs a spurious `failed to register collector with remote server ... noop client` error on every start (fixed upstream).
+
+### Security
+- The ingress proxy now accepts connections only from the Supervisor ingress gateway. Previously any other container on the Home Assistant internal network could read the Alloy UI and its component API — including the generated pipeline configuration — without authentication.
+
+### Changed
+- `parse_ha_log_level` now applies to **every** journal record instead of a container list. The leading `<timestamp> LEVEL` shape is specific enough not to need scoping, and a list is exactly what went stale above. ESPHome, Music Assistant, Matter Server and other Python add-ons are covered with no configuration; the `ha_level` label now appears on their records too.
+- `parse_python_log_containers` consequently only widens `multiline_python_logs` joining. Existing values keep working. If you set it purely for severity parsing you can remove it.
+- `journal_priority_as_level` maps journald `emerg`, `alert`, and `crit` to `level=critical` instead of `error`, matching what `parse_app_log_level` already produces for `fatal`/`panic`. Queries for `level="error"` that should include these need `level=~"error|critical"`.
+- Services are registered in `user-bundles.d`, the location current s6-overlay expects; the old one logged a deprecation warning on every start.
+- Alloy upgraded 1.17.1 → 1.22.1. No breaking change in 1.18–1.22 affects the components this add-on uses.
+
+### Added
+- `parse_app_log_level` recognizes three more line-start forms:
+  - `s6-rc: info: ...` — s6-overlay prints these to stderr whenever any add-on starts or stops, so every one of them was labelled `error`.
+  - `INFO:`, `WARNING:`, `ERROR:` … directly followed by a colon, optionally after a timestamp — the default format of Python's `logging` and of uvicorn.
+  - OpenThread Border Router's bracketed letter (`[N] MeshForwarder-: ...`), mapped for that add-on's container only: `[C]` → `critical`, `[W]` → `warning`, `[N]`/`[I]` → `info`, `[D]` → `debug`. On one installation this was 6,000 false `error` records a week.
+- CI now runs the generated pipeline in a real Alloy process, pushes sample log lines through it, and asserts on the resulting labels (`tests/test-pipeline.sh`). Previous tests only compared generated text.
+- The release workflow refuses a tag that does not match the add-on version and publishes that version's changelog section as the release notes.
+
 ## 1.5.2 - 2026-07-25
 
 ### Added

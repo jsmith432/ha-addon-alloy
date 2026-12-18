@@ -80,24 +80,29 @@ multiline_line=$(grep -n -m1 'stage.multiline' "${TMP_DIR}/plain.alloy" | cut -d
 assert_contains "${TMP_DIR}/plain.alloy" 'firstline     = "^(?:\\x1b\\[[0-9;]*m)*(?:\\[[^]]+\\]|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})"'
 assert_contains "${TMP_DIR}/plain.alloy" 'max_wait_time = "3s"'
 assert_contains "${TMP_DIR}/plain.alloy" 'expression = "(\\x1b\\[[0-9;]*m)"'
-assert_contains "${TMP_DIR}/plain.alloy" 'expression = "^(?:\\x1b\\[[0-9;]*m)*(?:\\[[^]]+\\]|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][^ ]+)\\s+'
+assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?:\\x1b\\[[0-9;]*m)*(?:\\[[^]]+\\]|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][^ ]+)\\s+'
 assert_contains "${TMP_DIR}/plain.alloy" '(?P<ha_level>DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)'
 assert_contains "${TMP_DIR}/plain.alloy" '{{ if eq .ha_level \"WARN\" }}warning{{ else }}{{ ToLower .ha_level }}{{ end }}'
-assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\"homeassistant|hassio_supervisor\"}"'
+# Severity parsing is not scoped to a container list; only multiline joining is
+assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{ha_level=~\".+\"}"'
+[[ $(grep -Fc 'selector = "{container_name=~\"homeassistant|hassio_supervisor\"}"' "${TMP_DIR}/plain.alloy") == 1 ]] \
+    || fail "the Core/Supervisor container selector must scope the multiline stage only"
 assert_not_contains "${TMP_DIR}/plain.alloy" '|= \" ERROR \"'
 assert_contains "${TMP_DIR}/plain.alloy" 'target_label  = "journal_priority"'
-assert_contains "${TMP_DIR}/plain.alloy" 'regex         = "emerg|alert|crit|critical|err|error"'
-assert_contains "${TMP_DIR}/plain.alloy" 'else if or (eq .app_level \"warn\") (eq .app_level \"warning\") }}warning'
+assert_contains "${TMP_DIR}/plain.alloy" 'regex         = "emerg|alert|crit|critical"'
+assert_contains "${TMP_DIR}/plain.alloy" 'replacement   = "critical"'
+assert_contains "${TMP_DIR}/plain.alloy" 'regex         = "err|error"'
+# shellcheck disable=SC2016  # $l is a Go template variable, matched literally
+assert_contains "${TMP_DIR}/plain.alloy" 'else if or (eq $l \"warn\") (eq $l \"warning\") }}warning'
 assert_contains "${TMP_DIR}/plain.alloy" 'else }}critical{{ end }}'
 
-# App-level regex, pinned exactly. It must accept all of:
-#   level=error x | level:debug x | level: debug x | level="warn", x
-#   error: something failed          (bare prefix, line-anchored)
-# and must NOT fire on:
-#   the call returned error: foo     (not at line start, no "level" key)
-#   s6-rc: info: service stopping    (leading token is not a level)
-#   errors were encountered          (terminator required after the token)
-assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "(?:(?:^|[\\s,])level[=:]\\s*\"?|^)(?P<app_level>trace|debug|info|warn|warning|error|fatal|panic)\"?(?:[\\s,]|:\\s|$)"'
+# App-level regexes, pinned exactly. What they do and do not match is asserted
+# behaviourally, against a running Alloy, in tests/test-pipeline.sh — this only
+# guards against an unintended edit of the text.
+assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "(?:(?:^|[\\s,])level[=:]\\s*\"?|^(?:[^\\s:]*s6[-/][^\\s:]*: )?)(?P<app_level>trace|debug|info|warn|warning|error|fatal|panic)\"?(?:[\\s,]|:\\s|$)"'
+assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.,]+\\s+)?(?P<app_level>DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL):"'
+assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\"(addon|app)_core_openthread_border_router\"}"'
+assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?:[0-9:.]+ )?\\[(?P<otbr_level>[CWNID])\\] "'
 
 for journal_priority in true false; do
     for parse_ha in true false; do
@@ -121,6 +126,7 @@ done
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'target_label  = "journal_priority"'
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '(?P<ha_level>'
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '(?P<app_level>'
+assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '(?P<otbr_level>'
 
 cat >"${TMP_DIR}/no-strip.json" <<'JSON'
 {
@@ -183,10 +189,24 @@ cat >"${TMP_DIR}/python-extra.json" <<'JSON'
 }
 JSON
 render_case python-extra
-assert_contains "${TMP_DIR}/python-extra.alloy" 'selector = "{container_name=~\"homeassistant|hassio_supervisor|addon_5c53de3b_esphome|addon_core_matter_server\"}"'
-# The extended selector must apply to both the multiline stage and the HA parser
-[[ $(grep -Fc 'selector = "{container_name=~\"homeassistant|hassio_supervisor|addon_5c53de3b_esphome|addon_core_matter_server\"}"' "${TMP_DIR}/python-extra.alloy") == 2 ]] \
-    || fail "extended python selector must appear in both the multiline and HA parsing stages"
+# Supervisor renamed add-on containers addon_<slug> -> app_<slug>; a value
+# written with either prefix must match both, or it silently matches nothing.
+python_extra_selector='selector = "{container_name=~\"homeassistant|hassio_supervisor|(?:addon|app)_5c53de3b_esphome|(?:addon|app)_core_matter_server\"}"'
+assert_contains "${TMP_DIR}/python-extra.alloy" "${python_extra_selector}"
+# The extended selector scopes the multiline stage only
+[[ $(grep -Fc "${python_extra_selector}" "${TMP_DIR}/python-extra.alloy") == 1 ]] \
+    || fail "extended python selector must appear exactly once, on the multiline stage"
+
+cat >"${TMP_DIR}/python-app-prefix.json" <<'JSON'
+{
+  "loki_url": "http://loki.local:3100/loki/api/v1/push",
+  "advanced_auth": false,
+  "parse_python_log_containers": "app_d5369777_music_assistant|my_app_server|.*_esphome"
+}
+JSON
+render_case python-app-prefix
+# app_ at a token boundary is widened; "app_" inside another name is left alone
+assert_contains "${TMP_DIR}/python-app-prefix.alloy" 'hassio_supervisor|(?:addon|app)_d5369777_music_assistant|my_app_server|.*_esphome\"}"'
 
 cat >"${TMP_DIR}/python-invalid.json" <<'JSON'
 {

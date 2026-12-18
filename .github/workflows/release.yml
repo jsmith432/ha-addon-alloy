@@ -5,6 +5,9 @@ on:
     tags:
       - "v*.*.*"
 
+permissions:
+  contents: read
+
 jobs:
   release:
     name: Create Release
@@ -14,8 +17,33 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        
+
+      # Home Assistant offers whatever `version:` says on the default branch;
+      # the tag is only the archival marker. A tag that disagrees with it
+      # would publish a release describing a version nobody can install.
+      - name: Verify tag matches the add-on version
+        run: |
+          version=$(sed -n 's/^version: *"\(.*\)"$/\1/p' alloy/config.yaml)
+          if [[ "v${version}" != "${GITHUB_REF_NAME}" ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match alloy/config.yaml version ${version}"
+            exit 1
+          fi
+          echo "VERSION=${version}" >> "${GITHUB_ENV}"
+
+      # Release notes are the hand-written changelog section for this version,
+      # so the release page says the same thing the add-on's Changelog tab does.
+      - name: Extract changelog section
+        run: |
+          awk -v v="${VERSION}" '
+            /^## / { if (found) exit; if ($2 == v) { found = 1; next } }
+            found  { print }
+          ' alloy/CHANGELOG.md > "${RUNNER_TEMP}/notes.md"
+          if ! grep -q '[^[:space:]]' "${RUNNER_TEMP}/notes.md"; then
+            echo "::error::alloy/CHANGELOG.md has no section for ${VERSION}"
+            exit 1
+          fi
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/notes.md

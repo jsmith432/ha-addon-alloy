@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# Behavioural test of the generated log pipeline.
+#
+# tests/test-render.sh pins the generated TEXT. That catches accidental edits
+# but says nothing about whether a regex actually matches a real log line —
+# and the severity model is where this add-on has repeatedly been wrong. This
+# test runs a real Alloy process on the rendered config, pushes real log lines
+# through loki.process, and asserts on the labels that come out.
+#
+# How: the renderer is used unmodified. Its own additional_config escape hatch
+# adds a loki.source.api (to inject lines carrying the labels the journal
+# relabel rules would have produced) and a loki.echo sink; one sed points the
+# pipeline's forward_to at the sink instead of loki.write. The journal source
+# is given an empty directory, so it reads nothing.
+#
+# Requires ALLOY_BIN. Without it the test is skipped, not failed, so the suite
+# still runs on a machine without an Alloy binary.
+set -euo pipefail
+
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+RENDERER=${ROOT_DIR}/alloy/rootfs/usr/local/bin/render-alloy-config
+
+if [[ -z "${ALLOY_BIN:-}" ]]; then
+    echo "SKIP: ALLOY_BIN is not set; pipeline behaviour was NOT tested"
+    exit 0
+fi
+for tool in jq curl python3; do
+    command -v "${tool}" >/dev/null || { echo "FAIL: ${tool} is required" >&2; exit 1; }
+done
+
+TMP_DIR=$(mktemp -d)
+ALLOY_PID=''
+cleanup() {
+    if [[ -n "${ALLOY_PID}" ]]; then
+        kill "${ALLOY_PID}" 2>/dev/null || true
+        wait "${ALLOY_PID}" 2>/dev/null || true
+    fi
+    rm -rf "${TMP_DIR}"
+}
+trap cleanup EXIT
+
+OUT=${TMP_DIR}/alloy.log
+failures=0
+fail() {
+    printf 'FAIL: %s\n' "$1" >&2
+    failures=$((failures + 1))
+}
+
+read -r PUSH_PORT HTTP_PORT < <(python3 -c '
+import socket
+socks = [socket.socket() for _ in range(2)]
+for s in socks:
+    s.bind(("127.0.0.1", 0))
+print(*[s.getsockname()[1] for s in socks])
+')
+
+mkdir -p "${TMP_DIR}/journal" "${TMP_DIR}/data"
+
+printf -v extra 'loki.source.api "test" {\n  http {\n    listen_address = "127.0.0.1"\n    listen_port    = %s\n  }\n  forward_to = [loki.process.journal.receiver]\n}\n\nloki.echo "out" {}\n' "${PUSH_PORT}"
+
+# parse_python_log_containers deliberately uses the OLD "addon_" spelling while
+# the lines below arrive from "app_..." — the renderer must bridge the rename.
+jq -n --arg extra "${extra}" '{
+  loki_url: "http://127.0.0.1:9/loki/api/v1/push",
+  advanced_auth: false,
+  parse_ha_log_level: true,
+  parse_app_log_level: true,
+  parse_python_log_containers: "addon_5c53de3b_esphome",
+  drop_message_regex: "DROP-THIS-[0-9]+",
+  additional_config: $extra
+}' >"${TMP_DIR}/options.json"
+
+"${RENDERER}" "${TMP_DIR}/options.json" "${TMP_DIR}/config.alloy" "${TMP_DIR}/journal" >/dev/null
+grep -Fq 'forward_to = [loki.write.loki.receiver]' "${TMP_DIR}/config.alloy" \
+    || { echo "FAIL: generated pipeline no longer forwards to loki.write.loki — update this test" >&2; exit 1; }
+sed -i 's|forward_to = \[loki.write.loki.receiver\]|forward_to = [loki.echo.out.receiver]|' "${TMP_DIR}/config.alloy"
+
+# Same flags as the service run script, including a UI path prefix: the
+# container HEALTHCHECK relies on /-/ready staying at the root regardless.
+"${ALLOY_BIN}" run \
+    --server.http.listen-addr="127.0.0.1:${HTTP_PORT}" \
+    --server.http.ui-path-prefix=/api/hassio_ingress/test-token \
+    --storage.path="${TMP_DIR}/data" \
+    --disable-reporting \
+    "${TMP_DIR}/config.alloy" >"${OUT}" 2>&1 &
+ALLOY_PID=$!
+
+ready=''
+for _ in $(seq 1 60); do
+    if ready=$(curl -fsS "http://127.0.0.1:${HTTP_PORT}/-/ready" 2>/dev/null); then
+        break
+    fi
+    kill -0 "${ALLOY_PID}" 2>/dev/null || { cat "${OUT}" >&2; echo "FAIL: Alloy exited during startup" >&2; exit 1; }
+    sleep 0.5
+done
+[[ "${ready}" == *"Alloy is ready"* ]] \
+    || { cat "${OUT}" >&2; echo "FAIL: /-/ready did not report readiness (got: ${ready})" >&2; exit 1; }
+
+# --- Inject -----------------------------------------------------------------
+# Each case: container | fallback level (what journal priority would have set)
+# | message. Every message ends in a unique #tag used to find it afterwards.
+# A stream's lines are sent in order, one timestamp apart.
+ESC=$'\x1b'
+CASES=$(cat <<CASES_EOF
+app_x|error|s6-rc: info: service legacy-services: starting #s6-info
+app_x|error|s6-rc: warning: unable to do the thing #s6-warn
+app_x|error|s6-rc: fatal: timed out #s6-fatal
+app_x|error|/package/admin/s6-overlay/libexec/preinit: info: container permissions: uid=0 #s6-preinit
+app_x|error|/run/s6/basedir/scripts/rc.init: warning: defining user bundles is deprecated #s6-rcinit
+app_x|error|nginx: info: not an s6 program #other-prefix
+app_x|info|the call returned error: foo #prose-error
+app_x|info|errors were encountered #plural
+app_x|error|level=info msg="routine" #kv-info
+app_x|error|ts=2026-01-01T00:00:00Z level=warn msg="slow" #kv-warn
+app_x|error|level: debug spaced #kv-spaced
+app_x|info|level="fatal" msg="dead" #kv-fatal
+app_x|info|error: request failed #bare-error
+app_x|info|warning: token refresh slow #bare-warning
+app_x|error|INFO:     Shutting down #upper-uvicorn
+app_x|error|2026-12-18 14:52:12 INFO:     Started server #upper-ts
+app_x|info|WARNING:ha_mcp.client:slow response #upper-logger
+app_x|error|INFORMATION: not a level #upper-prose
+app_x|error|[N] not from otbr #otbr-wrong-container
+app_x|error|plain line with DROP-THIS-42 inside #dropped
+app_x|error|   
+app_x|error|2026-12-18 10:00:00.000 INFO (MainThread) [some.app] first line #unlisted-first
+app_x|error|  continuation that must stay separate #unlisted-cont
+app_d5369777_music_assistant|error|2026-12-18 01:35:10.680 INFO (MainThread) [music_assistant] hello #py-info
+app_core_matter_server|error|2026-12-18 01:58:40.219 WARN   Controller Node availability changed #py-warn
+app_core_matter_server|error|2026-12-18 01:58:41.000 ERROR  level=info embedded later #py-then-kv
+app_core_openthread_border_router|error|[N] MeshForwarder-: Failed to send IPv6 UDP msg #otbr-note
+app_core_openthread_border_router|error|[W] Mle-----------: something odd #otbr-warn
+app_core_openthread_border_router|error|[C] Platform------: broken #otbr-crit
+app_core_openthread_border_router|error|[D] Mac-----------: chatter #otbr-debug
+app_core_openthread_border_router|error|00:01:02.345 [I] Settings------: saved #otbr-ts-info
+app_core_openthread_border_router|error|otbr-web: no bracket here #otbr-nolevel
+addon_core_openthread_border_router|error|[N] old container prefix #otbr-old-prefix
+homeassistant|error|${ESC}[32m2026-12-18 10:00:01.000 INFO (MainThread) [homeassistant.core] coloured${ESC}[0m #ha-ansi
+homeassistant|info|2026-12-18 10:00:02.000 ERROR (MainThread) [homeassistant.core] boom #ha-trace-head
+homeassistant|info|Traceback (most recent call last):
+homeassistant|info|  File "x.py", line 1, in <module> #ha-trace-tail
+app_5c53de3b_esphome|error|2026-12-18 10:00:03.000 INFO (MainThread) [esphome] compiling #esp-head
+app_5c53de3b_esphome|error|  more detail #esp-tail
+CASES_EOF
+)
+
+now_ns=$(date +%s%N)
+payload=$(jq -Rn --argjson base "${now_ns}" '
+  [inputs | select(length > 0) | capture("^(?<c>[^|]*)\\|(?<l>[^|]*)\\|(?<m>.*)$")]
+  | to_entries
+  | map(.value + {ts: (($base + .key * 1000000) | tostring)})
+  | group_by(.c + "|" + .l)
+  | map({stream: {container_name: .[0].c, level: .[0].l, journal_priority: .[0].l},
+         values: (sort_by(.ts) | map([.ts, .m]))})
+  | {streams: .}' <<<"${CASES}")
+
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data-binary "${payload}" "http://127.0.0.1:${PUSH_PORT}/loki/api/v1/push")
+[[ "${code}" == 204 ]] || { echo "FAIL: push returned HTTP ${code}" >&2; exit 1; }
+
+# The multiline stage holds the last record of a stream for max_wait_time (3s).
+sleep 5
+kill "${ALLOY_PID}" 2>/dev/null || true
+wait "${ALLOY_PID}" 2>/dev/null || true
+ALLOY_PID=''
+
+ECHOED=${TMP_DIR}/echoed.log
+grep -F 'component_id=loki.echo.out' "${OUT}" >"${ECHOED}" || true
+
+# --- Assert -----------------------------------------------------------------
+record_for() {
+    grep -F -- "$1" "${ECHOED}" || true
+}
+
+assert_level() {
+    local tag=$1 want=$2 rec n
+    rec=$(record_for "${tag}")
+    n=$(printf '%s' "${rec}" | grep -c . || true)
+    if [[ "${n}" != 1 ]]; then
+        fail "${tag}: expected exactly 1 shipped record, found ${n}"
+        return
+    fi
+    [[ "${rec}" == *"level=\\\"${want}\\\""* ]] \
+        || fail "${tag}: expected level=${want}, got: $(printf '%s' "${rec}" | grep -o 'labels="{[^}]*}"')"
+}
+
+assert_has() {
+    local tag=$1 needle=$2 rec
+    rec=$(record_for "${tag}")
+    [[ "${rec}" == *"${needle}"* ]] || fail "${tag}: record does not contain ${needle}"
+}
+
+assert_lacks() {
+    local tag=$1 needle=$2 rec
+    rec=$(record_for "${tag}")
+    [[ "${rec}" != *"${needle}"* ]] || fail "${tag}: record unexpectedly contains ${needle}"
+}
+
+assert_absent() {
+    [[ -z "$(record_for "$1")" ]] || fail "$1: record should have been dropped but was shipped"
+}
+
+# s6-overlay lines (stderr -> journal says error)
+assert_level '#s6-info' info
+assert_level '#s6-warn' warning
+assert_level '#s6-fatal' critical
+assert_level '#s6-preinit' info
+assert_level '#s6-rcinit' warning
+assert_level '#other-prefix' error    # only s6-* may precede the severity
+
+# must not fire on prose
+assert_level '#prose-error' info
+assert_level '#plural' info
+
+# key/value and bare-prefix forms
+assert_level '#kv-info' info
+assert_level '#kv-warn' warning
+assert_level '#kv-spaced' debug
+assert_level '#kv-fatal' critical
+assert_level '#bare-error' error
+assert_level '#bare-warning' warning
+
+# Python/uvicorn "LEVEL:" prefix
+assert_level '#upper-uvicorn' info
+assert_level '#upper-ts' info
+assert_level '#upper-logger' warning
+assert_level '#upper-prose' error
+
+# Python "timestamp LEVEL " prefix applies to ANY container, listed or not
+assert_level '#py-info' info
+assert_has   '#py-info' 'ha_level=\"INFO\"'
+assert_level '#py-warn' warning
+assert_has   '#py-warn' 'ha_level=\"WARN\"'
+assert_level '#unlisted-first' info
+assert_level '#ha-ansi' info
+assert_lacks '#ha-ansi' '\x1b'
+assert_lacks '#ha-ansi' '[32m'
+# documented precedence: an embedded level= overrides the leading severity
+assert_level '#py-then-kv' info
+
+# OpenThread Border Router, both container-name generations, nowhere else
+assert_level '#otbr-note' info
+assert_level '#otbr-warn' warning
+assert_level '#otbr-crit' critical
+assert_level '#otbr-debug' debug
+assert_level '#otbr-ts-info' info
+assert_level '#otbr-nolevel' error
+assert_level '#otbr-old-prefix' info
+assert_level '#otbr-wrong-container' error
+
+# drops
+assert_absent '#dropped'
+blank=$(grep -c 'entry=" *" ' "${ECHOED}" || true)
+[[ "${blank}" == 0 ]] || fail "whitespace-only line was shipped"
+
+# multiline joining: Core, and a container listed with the old addon_ prefix
+assert_level '#ha-trace-tail' error
+assert_has   '#ha-trace-tail' '#ha-trace-head'
+assert_has   '#ha-trace-tail' 'Traceback (most recent call last):'
+assert_level '#esp-tail' info
+assert_has   '#esp-tail' '#esp-head'
+# ...but never for a container that was not listed
+assert_lacks '#unlisted-cont' '#unlisted-first'
+assert_level '#unlisted-cont' error
+
+# helper labels must not leak into the shipped stream
+if grep -Eq '(app_level|otbr_level)=' "${ECHOED}"; then
+    fail "internal app_level/otbr_level label leaked into shipped records"
+fi
+
+if ((failures > 0)); then
+    echo "--- shipped records ---" >&2
+    sed -E 's/^.*labels=/labels=/; s/ entry_timestamp=.*$//' "${ECHOED}" >&2
+    echo "${failures} pipeline check(s) failed" >&2
+    exit 1
+fi
+
+echo "All pipeline tests passed ($(wc -l <"${ECHOED}") records shipped)"

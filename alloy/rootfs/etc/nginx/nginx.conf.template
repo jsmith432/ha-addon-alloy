@@ -10,16 +10,24 @@ events {
 http {
     include /etc/nginx/mime.types;
     default_type application/octet-stream;
-    
+
     access_log off;
     error_log /dev/stdout;
-    
+
     sendfile on;
     keepalive_timeout 65;
 
     server {
         listen 12345 default_server;
         server_name _;
+
+        # Only the Supervisor's ingress gateway may connect. Ingress is what
+        # authenticates the Home Assistant user; without this, every other
+        # container on the hassio network can read the Alloy UI and its
+        # component API (the full pipeline configuration) unauthenticated.
+        allow 172.30.32.2;
+        allow 127.0.0.1;
+        deny all;
 
         # Ingress traffic proxy
         location / {
