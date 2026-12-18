@@ -41,7 +41,7 @@ jobs:
         run: apparmor_parser -Q -T alloy/apparmor.txt
 
       - name: Lint Dockerfile
-        uses: hadolint/hadolint-action@v3.5.0
+        uses: hadolint/hadolint-action@v3.1.0
         with:
           dockerfile: alloy/Dockerfile
           ignore: DL3006,DL3008,DL3018
