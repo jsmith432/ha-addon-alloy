@@ -81,8 +81,8 @@ assert_contains "${TMP_DIR}/plain.alloy" 'firstline     = "^(?:\\x1b\\[[0-9;]*m)
 assert_contains "${TMP_DIR}/plain.alloy" 'max_wait_time = "3s"'
 assert_contains "${TMP_DIR}/plain.alloy" 'expression = "(\\x1b\\[[0-9;]*m)"'
 assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?:\\x1b\\[[0-9;]*m)*(?:\\[[^]]+\\]|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][^ ]+)\\s+'
-assert_contains "${TMP_DIR}/plain.alloy" '(?P<ha_level>DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)'
-assert_contains "${TMP_DIR}/plain.alloy" '{{ if eq .ha_level \"WARN\" }}warning{{ else }}{{ ToLower .ha_level }}{{ end }}'
+assert_contains "${TMP_DIR}/plain.alloy" '(?P<ha_level>DEBUG|INFO|NOTICE|WARNING|WARN|ERROR|CRITICAL|FATAL)'
+assert_contains "${TMP_DIR}/plain.alloy" '{{ if eq .ha_level \"WARN\" }}warning{{ else if eq .ha_level \"NOTICE\" }}info{{ else if eq .ha_level \"FATAL\" }}critical{{ else }}{{ ToLower .ha_level }}{{ end }}'
 # Severity parsing is not scoped to a container list; only multiline joining is
 assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{ha_level=~\".+\"}"'
 [[ $(grep -Fc 'selector = "{container_name=~\"homeassistant|hassio_supervisor\"}"' "${TMP_DIR}/plain.alloy") == 1 ]] \
@@ -99,8 +99,19 @@ assert_contains "${TMP_DIR}/plain.alloy" 'else }}critical{{ end }}'
 # App-level regexes, pinned exactly. What they do and do not match is asserted
 # behaviourally, against a running Alloy, in tests/test-pipeline.sh — this only
 # guards against an unintended edit of the text.
-assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "(?:(?:^|[\\s,])level[=:]\\s*\"?|^(?:[^\\s:]*s6[-/][^\\s:]*: )?)(?P<app_level>trace|debug|info|warn|warning|error|fatal|panic)\"?(?:[\\s,]|:\\s|$)"'
-assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.,]+\\s+)?(?P<app_level>DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL):"'
+assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "(?:(?:^|[\\s,])level[=:]\\s*\"?|^(?:(?:[^\\s:]*s6[-/][^\\s:]*|cont-init|cont-finish|services-up|fix-attrs): )?)(?P<app_level>trace|debug|info|warn|warning|error|fatal|panic)\"?(?:[\\s,]|:\\s|$)"'
+assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.,]+\\s+|\\[[0-9:]+\\]\\s+)?(?P<app_level>TRACE|DEBUG|INFO|NOTICE|WARNING|WARN|ERROR|CRITICAL|FATAL):"'
+assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?:[0-9]{1,2} [A-Z][a-z]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} - )?\\[(?P<app_level>(?i:trace|debug|info|notice|warn|warning|error|fatal|critical|panic))\\]\\s"'
+# shellcheck disable=SC2016
+assert_contains "${TMP_DIR}/plain.alloy" 'else if or (eq $l \"info\") (eq $l \"notice\") }}info'
+assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\"(addon|app)_builder_.+\"}"'
+assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\".*ssh.*\"} |~ \"^(Accepted [a-z-]+ for |Disconnected from user |Received disconnect from [^ ]+ port [0-9]+:11: |Connection closed by [0-9a-fA-F.:]+ port |Server listening on |Received signal [0-9]+; terminating)\""'
+# kernel audit records have no journal priority; they get a default level, and
+# it sits before the priority rules so a real priority still wins
+audit_line=$(grep -n -m1 'regex         = "audit"' "${TMP_DIR}/plain.alloy" | cut -d: -f1)
+crit_line=$(grep -n -m1 'regex         = "emerg|alert|crit|critical"' "${TMP_DIR}/plain.alloy" | cut -d: -f1)
+[[ -n "${audit_line}" && -n "${crit_line}" && "${audit_line}" -lt "${crit_line}" ]] \
+    || { echo "FAIL: audit default level must be rendered before the journal priority rules" >&2; exit 1; }
 assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\"(addon|app)_core_openthread_border_router\"}"'
 assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?:[0-9:.]+ )?\\[(?P<otbr_level>[CWNID])\\] "'
 
@@ -127,6 +138,9 @@ assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'target_label  =
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '(?P<ha_level>'
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '(?P<app_level>'
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '(?P<otbr_level>'
+assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'regex         = "audit"'
+assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '_builder_'
+assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'ssh'
 
 cat >"${TMP_DIR}/no-strip.json" <<'JSON'
 {

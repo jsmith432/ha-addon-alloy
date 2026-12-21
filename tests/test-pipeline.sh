@@ -65,7 +65,7 @@ jq -n --arg extra "${extra}" '{
   advanced_auth: false,
   parse_ha_log_level: true,
   parse_app_log_level: true,
-  parse_python_log_containers: "addon_5c53de3b_esphome",
+  parse_python_log_containers: "addon_5c53de3b_esphome|app_core_zwave_js",
   drop_message_regex: "DROP-THIS-[0-9]+",
   additional_config: $extra
 }' >"${TMP_DIR}/options.json"
@@ -107,6 +107,9 @@ app_x|error|s6-rc: warning: unable to do the thing #s6-warn
 app_x|error|s6-rc: fatal: timed out #s6-fatal
 app_x|error|/package/admin/s6-overlay/libexec/preinit: info: container permissions: uid=0 #s6-preinit
 app_x|error|/run/s6/basedir/scripts/rc.init: warning: defining user bundles is deprecated #s6-rcinit
+app_x|error|cont-init: info: running /etc/cont-init.d/00-banner.sh #s6-continit
+app_x|error|services-up: info: copying legacy longrun crowdsec #s6-servicesup
+app_x|error|fix-attrs: warning: fix-attrs is deprecated #s6-fixattrs
 app_x|error|nginx: info: not an s6 program #other-prefix
 app_x|info|the call returned error: foo #prose-error
 app_x|info|errors were encountered #plural
@@ -120,6 +123,30 @@ app_x|error|INFO:     Shutting down #upper-uvicorn
 app_x|error|2026-12-18 14:52:12 INFO:     Started server #upper-ts
 app_x|info|WARNING:ha_mcp.client:slow response #upper-logger
 app_x|error|INFORMATION: not a level #upper-prose
+app_x|info|[12:00:01] WARNING: bashio::addon.ingress_port is deprecated #bashio-warn
+app_x|error|[12:00:02] INFO: Successfully sent discovery information #bashio-info
+hassio_dns|info|[ERROR] plugin/errors: 2 example.local.hass.io. HTTPS: plugin/forward: no next plugin found #br-upper-error
+hassio_dns|error|[INFO] 127.0.0.1:53 - 1 "HTTPS IN example.local.hass.io. udp 50 false 512" SERVFAIL #br-upper-info
+app_a0d7b954_nodered|info|21 Dec 10:00:00 - [error] [ha-fire-event:watcher] NoConnectionError #br-nodered-error
+app_a0d7b954_nodered|error|21 Dec 10:00:01 - [info] [server:Home Assistant] Connecting to http://supervisor/core #br-nodered-info
+app_a0d7b954_nodered|info|1 Dec 10:00:02 - [warn] [function:slow] took too long #br-nodered-warn
+app_x|error|[homeassistant.core] a logger name is not a level #br-not-level
+app_x|error|[audit] another bracketed word that is not a level #br-other-word
+app_x|info|the middle of a line has [error] in it #br-mid-line
+app_core_ssh|error|Accepted publickey for root from 192.0.2.10 port 59528 ssh2: ED25519 SHA256:abcdef #ssh-accepted
+app_core_ssh|error|Disconnected from user root 192.0.2.10 port 59528 #ssh-disconnected
+app_core_ssh|error|Received disconnect from 192.0.2.10 port 39532:11: disconnected by user #ssh-received
+app_core_ssh|error|Connection closed by 192.0.2.10 port 40000 #ssh-closed
+app_core_ssh|error|Received signal 15; terminating. #ssh-terminating
+app_core_ssh|error|Failed password for root from 192.0.2.10 port 40001 ssh2 #ssh-failed
+app_core_ssh|error|Connection closed by authenticating user root 192.0.2.10 port 40002 [preauth] #ssh-preauth
+app_core_ssh|error|Invalid user admin from 192.0.2.10 port 40003 #ssh-invalid
+app_a0d7b954_ssh|error|Accepted password for me from 192.0.2.10 port 40004 ssh2 #ssh-community
+app_x|error|Accepted publickey for root from 192.0.2.10 port 40005 #ssh-wrong-container
+app_builder_abc_alloy|error|#8 1.352 Reading package lists... #build-step
+app_builder_abc_alloy|error|#10 ERROR: process "/bin/sh -c false" did not complete successfully: exit code: 1 #build-error
+app_builder_abc_alloy|error|ERROR: failed to solve: process did not complete successfully #build-failed
+addon_builder_abc_alloy|error|#5 DONE 0.0s #build-old-prefix
 app_x|error|[N] not from otbr #otbr-wrong-container
 app_x|error|plain line with DROP-THIS-42 inside #dropped
 app_x|error|   
@@ -128,6 +155,8 @@ app_x|error|  continuation that must stay separate #unlisted-cont
 app_d5369777_music_assistant|error|2026-12-18 01:35:10.680 INFO (MainThread) [music_assistant] hello #py-info
 app_core_matter_server|error|2026-12-18 01:58:40.219 WARN   Controller Node availability changed #py-warn
 app_core_matter_server|error|2026-12-18 01:58:41.000 ERROR  level=info embedded later #py-then-kv
+app_core_matter_server|error|2026-12-18 01:58:42.000 NOTICE Controller Node availability changed #py-notice
+app_core_matter_server|info|2026-12-18 01:58:43.000 FATAL  Controller cannot continue #py-fatal
 app_core_openthread_border_router|error|[N] MeshForwarder-: Failed to send IPv6 UDP msg #otbr-note
 app_core_openthread_border_router|error|[W] Mle-----------: something odd #otbr-warn
 app_core_openthread_border_router|error|[C] Platform------: broken #otbr-crit
@@ -141,6 +170,8 @@ homeassistant|info|Traceback (most recent call last):
 homeassistant|info|  File "x.py", line 1, in <module> #ha-trace-tail
 app_5c53de3b_esphome|error|2026-12-18 10:00:03.000 INFO (MainThread) [esphome] compiling #esp-head
 app_5c53de3b_esphome|error|  more detail #esp-tail
+app_core_zwave_js|info|2026-12-19 17:57:55.518 CNTRLR   [Node 010] received frame #zw-head
+app_core_zwave_js|info|                                     "nodeId": 10, #zw-tail
 CASES_EOF
 )
 
@@ -206,7 +237,10 @@ assert_level '#s6-warn' warning
 assert_level '#s6-fatal' critical
 assert_level '#s6-preinit' info
 assert_level '#s6-rcinit' warning
-assert_level '#other-prefix' error    # only s6-* may precede the severity
+assert_level '#s6-continit' info
+assert_level '#s6-servicesup' info
+assert_level '#s6-fixattrs' warning
+assert_level '#other-prefix' error    # only s6-overlay names may precede the severity
 
 # must not fire on prose
 assert_level '#prose-error' info
@@ -225,6 +259,38 @@ assert_level '#upper-uvicorn' info
 assert_level '#upper-ts' info
 assert_level '#upper-logger' warning
 assert_level '#upper-prose' error
+# ...also after bashio's "[HH:MM:SS] " prefix
+assert_level '#bashio-warn' warning
+assert_level '#bashio-info' info
+
+# a whole level word in brackets at line start: CoreDNS and Node-RED
+assert_level '#br-upper-error' error
+assert_level '#br-upper-info' info
+assert_level '#br-nodered-error' error
+assert_level '#br-nodered-info' info
+assert_level '#br-nodered-warn' warning
+assert_level '#br-not-level' error
+assert_level '#br-other-word' error
+assert_level '#br-mid-line' info
+
+# sshd session events are routine, in any SSH add-on and nowhere else;
+# failed and invalid logins keep the error they arrived with
+assert_level '#ssh-accepted' info
+assert_level '#ssh-disconnected' info
+assert_level '#ssh-received' info
+assert_level '#ssh-closed' info
+assert_level '#ssh-terminating' info
+assert_level '#ssh-community' info
+assert_level '#ssh-failed' error
+assert_level '#ssh-preauth' error
+assert_level '#ssh-invalid' error
+assert_level '#ssh-wrong-container' error
+
+# Supervisor image builder: progress is info, a reported ERROR stays error
+assert_level '#build-step' info
+assert_level '#build-old-prefix' info
+assert_level '#build-error' error
+assert_level '#build-failed' error
 
 # Python "timestamp LEVEL " prefix applies to ANY container, listed or not
 assert_level '#py-info' info
@@ -232,6 +298,10 @@ assert_has   '#py-info' 'ha_level=\"INFO\"'
 assert_level '#py-warn' warning
 assert_has   '#py-warn' 'ha_level=\"WARN\"'
 assert_level '#unlisted-first' info
+# matter.js severities beyond Python's
+assert_level '#py-notice' info
+assert_has   '#py-notice' 'ha_level=\"NOTICE\"'
+assert_level '#py-fatal' critical
 assert_level '#ha-ansi' info
 assert_lacks '#ha-ansi' '\x1b'
 assert_lacks '#ha-ansi' '[32m'
@@ -259,6 +329,8 @@ assert_has   '#ha-trace-tail' '#ha-trace-head'
 assert_has   '#ha-trace-tail' 'Traceback (most recent call last):'
 assert_level '#esp-tail' info
 assert_has   '#esp-tail' '#esp-head'
+# Z-Wave JS object dumps (timestamped head, indented continuation)
+assert_has   '#zw-tail' '#zw-head'
 # ...but never for a container that was not listed
 assert_lacks '#unlisted-cont' '#unlisted-first'
 assert_level '#unlisted-cont' error

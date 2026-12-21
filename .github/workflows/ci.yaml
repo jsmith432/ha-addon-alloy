@@ -21,7 +21,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes apparmor-utils jq shellcheck unzip wget
 
       - name: Lint Home Assistant app metadata
-        uses: frenck/action-addon-linter@v2.21
+        uses: frenck/action-app-linter@v2.21
         with:
           path: ./alloy
 
@@ -41,7 +41,7 @@ jobs:
         run: apparmor_parser -Q -T alloy/apparmor.txt
 
       - name: Lint Dockerfile
-        uses: hadolint/hadolint-action@v3.1.0
+        uses: hadolint/hadolint-action@v3.5.0
         with:
           dockerfile: alloy/Dockerfile
           ignore: DL3006,DL3008,DL3018

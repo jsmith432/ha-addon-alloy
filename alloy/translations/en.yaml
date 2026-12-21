@@ -36,12 +36,13 @@ configuration:
       Supervisor, and any add-on that logs in the same format.
   parse_python_log_containers:
     name: Additional multiline containers
-    description: Optional container-name regex (for example app_5c53de3b_esphome|app_d5369777_music_assistant) whose tracebacks are also re-joined. Severity parsing no longer needs this. The addon_ and app_ prefixes are interchangeable.
+    description: Optional container-name regex (for example app_5c53de3b_esphome|app_core_zwave_js) whose multi-line records are also re-joined. Severity parsing does not need this. The addon_ and app_ prefixes are interchangeable.
   parse_app_log_level:
     name: Parse embedded app log levels
     description: >-
       Extracts severities such as level=info, or a line-start prefix like
-      "error:", "INFO:" or "s6-rc: info:", from application messages.
+      "error:", "INFO:", "[ERROR]" or "s6-rc: info:", from application
+      messages. Also labels routine SSH session and image-build lines as info.
   strip_ansi_colors:
     name: Strip ANSI color codes
     description: Removes terminal color escape sequences from log messages before shipping.

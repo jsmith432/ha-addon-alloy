@@ -57,8 +57,10 @@ RUN mkdir -p /etc/alloy /data/alloy \
 # on 12345 rewrites every path under the UI prefix, where Alloy's single-page
 # UI answers 200 with index.html for anything — so a probe through it reports
 # healthy no matter what state Alloy is in.
+# Exec form: no shell in between. -o discards the body; curl -f already exits
+# non-zero on an HTTP error, which Docker treats as unhealthy.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:12346/-/ready > /dev/null || exit 1
+    CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:12346/-/ready"]
 
 LABEL \
     io.hass.type="app" \

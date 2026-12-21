@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.7.0 - 2026-12-21
+
+A release about severity labels: several kinds of line were still stored with the wrong `level`, in both directions.
+
+### Fixed
+- **Real errors were stored as `info`.** CoreDNS (the Supervisor DNS plugin) writes `[ERROR] plugin/errors: ...` and Node-RED writes `21 Dec 10:00:00 - [error] ...`; neither shape was parsed, so the level came from the output stream. `parse_app_log_level` now recognizes a whole severity word in square brackets at the start of a line, in either case.
+- s6-overlay's legacy stages (`cont-init: info:`, `cont-finish:`, `services-up: info:`, `fix-attrs:`) were still labelled `error`; 1.6.0 only covered program names containing `s6`.
+- bashio's `[12:00:01] WARNING: ...` and `[12:00:02] INFO: ...` were not parsed, because of the bracketed time in front of the level.
+- Kernel audit records shipped with no `level` label at all, since they carry no journald priority. They now default to `info`.
+- Matter Server's `NOTICE` records were only `info` by accident of the stream they were written to, and `FATAL` was not recognized. `parse_ha_log_level` now maps them to `info` and `critical`.
+
+### Added
+- **SSH session events are labelled `info`.** sshd writes `Accepted publickey for ...`, `Disconnected from user ...` and similar routine lines to stderr, so every login to an SSH add-on shipped as two or three `error` records. They are relabelled, not dropped — they are the login audit trail — and failed or invalid logins keep `error`.
+- **Supervisor image-build output is labelled `info`.** Updating a locally built add-on streams the whole build log from an `app_builder_<slug>` container on stderr, which arrived as a burst of `error` records. A line that reports an `ERROR` keeps `error`.
+- Documentation: `parse_python_log_containers` also works for Z-Wave JS (`app_core_zwave_js`), whose object dumps otherwise arrive as one record per indented line.
+
+### Changed
+- The container health check is declared in exec form, so it no longer depends on a shell.
+- CI lints the Dockerfile with a current hadolint (`hadolint-action` v3.5.0).
+- CI references the add-on linter action by its current repository name (`frenck/action-app-linter`).
+
 ## 1.6.0 - 2026-12-18
 
 ### Fixed

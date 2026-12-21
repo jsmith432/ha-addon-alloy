@@ -102,6 +102,7 @@ Why this exists:
 - Journald priority is often the best available severity for host services.
 - Keeping this enabled preserves useful queries such as `level="error"` for logs with no embedded severity.
 - Priority synonyms are normalized into `debug`, `info`, `warning`, `error`, or `critical` (`emerg`, `alert`, and `crit` become `critical`); the original keyword remains in `journal_priority`.
+- Kernel audit records carry no journald priority at all; they are given `level="info"` so they do not ship without a level.
 
 Caveat:
 
@@ -136,27 +137,37 @@ level=fatal
 error: something failed
 warning: token refresh slow
 s6-rc: info: service legacy-services: starting
+cont-init: info: running /etc/cont-init.d/00-banner.sh
 INFO:     Application startup complete
 2026-12-18 14:52:12 WARNING:my.logger:slow response
+[12:00:01] WARNING: bashio::addon.ingress_port is deprecated
+[ERROR] plugin/errors: 2 example. HTTPS: plugin/forward: no next plugin found
+21 Dec 10:00:00 - [error] [function:watcher] NoConnectionError
 ```
 
-Besides the `level=` key/value form, three line-start forms are recognized:
+Besides the `level=` key/value form, four line-start forms are recognized:
 
 - **Bare prefix** — a lowercase severity at the very start of the line,
   followed by `: `. Many Node-based add-ons log this way.
-- **s6 prefix** — the same, behind an `s6-*:` program name. Every s6-overlay
-  based add-on prints `s6-rc: info: ...` lines to stderr when it starts and
-  stops; without this they are all labelled `error`.
-- **Uppercase prefix** — `DEBUG:`, `INFO:`, `WARNING:`, `ERROR:`, `CRITICAL:`,
-  optionally after a timestamp. This is the default format of Python's
-  `logging` module and of uvicorn.
+- **s6 prefix** — the same, behind an `s6-*:` program name or one of
+  s6-overlay's legacy stages (`cont-init:`, `cont-finish:`, `services-up:`,
+  `fix-attrs:`). Every s6-overlay based add-on prints `s6-rc: info: ...` lines
+  to stderr when it starts and stops; without this they are all labelled
+  `error`.
+- **Uppercase prefix** — `DEBUG:`, `INFO:`, `NOTICE:`, `WARNING:`, `ERROR:`,
+  `CRITICAL:`, optionally after a timestamp or bashio's `[HH:MM:SS]`. This is
+  the default format of Python's `logging` module, of uvicorn and of bashio.
+- **Bracketed level** — a whole severity word in square brackets, in either
+  case: `[ERROR] ...` as written by CoreDNS (the Supervisor DNS plugin), or
+  Node-RED's `21 Dec 10:00:00 - [error] ...`.
 
-All three are anchored to the start of the line, so they do not fire on prose
+All four are anchored to the start of the line, so they do not fire on prose
 that merely contains a severity word:
 
 ```text
 the call returned error: foo     -> no match (not at line start)
-nginx: info: worker started      -> no match (only an s6-* name may precede the severity)
+nginx: info: worker started      -> no match (only an s6-overlay name may precede the severity)
+[homeassistant.core] started     -> no match (the brackets must hold a severity word)
 errors were encountered          -> no match (needs a delimiter after the token)
 INFORMATION: see below           -> no match (the colon must follow the level directly)
 ```
@@ -172,6 +183,30 @@ general, so it is mapped for that add-on's container only:
 | `[N]`, `[I]` | `info` |
 | `[D]` | `debug` |
 
+Two sources have no severity token to parse and are recognized by the shape
+of the line instead:
+
+- **SSH add-ons.** sshd writes routine session events to stderr, so each
+  login and logout used to ship as `error`. In any container whose name
+  contains `ssh`, these lines are labelled `info`:
+
+  ```text
+  Accepted publickey for root from 192.0.2.10 port 59528 ssh2: ...
+  Disconnected from user root 192.0.2.10 port 59528
+  Received disconnect from 192.0.2.10 port 39532:11: disconnected by user
+  Connection closed by 192.0.2.10 port 40000
+  Server listening on 0.0.0.0 port 22.
+  Received signal 15; terminating.
+  ```
+
+  They are relabelled, never dropped: `Accepted ...` is the login audit
+  trail. `Failed password ...`, `Invalid user ...` and
+  `Connection closed by authenticating user ...` are left alone and keep
+  `error`.
+- **Supervisor image builds.** When the Supervisor builds a locally built
+  add-on, the build output arrives from an `app_builder_<slug>` container on
+  stderr. It is labelled `info` unless the line reports an `ERROR`.
+
 Lines carrying no severity token at all — bare prose, stack-trace
 continuations, object dumps — still fall back to `journal_priority_as_level`,
 which labels anything written to stderr as `error` regardless of content.
@@ -179,16 +214,16 @@ which labels anything written to stderr as `error` regardless of content.
 Recognized values:
 
 ```text
-trace, debug, info, warn, warning, error, fatal, panic
+trace, debug, info, notice, warn, warning, error, fatal, critical, panic
 ```
 
 Normalized values:
 
 - `trace`, `debug` → `debug`
-- `info` → `info`
+- `info`, `notice` → `info`
 - `warn`, `warning` → `warning`
 - `error` → `error`
-- `fatal`, `panic` → `critical`
+- `fatal`, `critical`, `panic` → `critical`
 
 Why this exists:
 
@@ -209,7 +244,7 @@ Recommended setting:
 
 Parses the leading severity of Python-style log records — a timestamp (or `[bracket]` prefix) followed by an uppercase level, as written by Home Assistant Core, Supervisor, and most Python-based add-ons — and writes both labels:
 
-- `ha_level`: original spelling (`DEBUG`, `INFO`, `WARNING`, `WARN`, `ERROR`, `CRITICAL`)
+- `ha_level`: original spelling (`DEBUG`, `INFO`, `NOTICE`, `WARNING`, `WARN`, `ERROR`, `CRITICAL`, `FATAL`)
 - `level`: normalized lowercase severity (`debug`, `info`, `warning`, `error`, `critical`)
 
 Default:
@@ -235,7 +270,7 @@ Why this exists:
 - HA Core/Supervisor messages can be written through a stream that journald marks as error even when the message is `INFO`.
 - This parser makes HA's own application-level severity authoritative while retaining `ha_level` for HA-specific dashboarding.
 - The severity must appear in the leading timestamp-and-level portion of the record, so severity words in the message body cannot overwrite the real level.
-- Leading ANSI color codes are tolerated: HA Core and Supervisor colorize their journald output (for example `ESC[32m` before an `INFO` line), and the parser matches through them. `WARN` is also recognized and normalized to `warning`.
+- Leading ANSI color codes are tolerated: HA Core and Supervisor colorize their journald output (for example `ESC[32m` before an `INFO` line), and the parser matches through them. `WARN` is also recognized and normalized to `warning`; Matter Server's `NOTICE` and `FATAL` become `info` and `critical`.
 - The `journal_priority` label always keeps the raw journald keyword. Records written to stderr keep `journal_priority=error` even after this parser sets `level` correctly, so alerting and filtering should use `level`.
 
 Recommended setting:
@@ -257,6 +292,7 @@ Why this exists:
 
 - Add-ons such as ESPHome and Music Assistant use the same log format as HA Core, so their tracebacks are split into one record per line in exactly the same way.
 - Joining cannot be applied to every container: it treats any line without a leading timestamp as a continuation of the previous record, which would glue unrelated lines together for an add-on that mixes formats. List only containers that log *every* record with a leading timestamp.
+- It is not limited to Python. Z-Wave JS (`app_core_zwave_js`) starts every record with a timestamp and prints object dumps as indented continuation lines, so listing it joins each dump into one record instead of a dozen fragments.
 
 Notes:
 

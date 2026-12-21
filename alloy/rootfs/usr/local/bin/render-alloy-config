@@ -129,6 +129,15 @@ if [[ "${JOURNAL_PRIORITY_AS_LEVEL}" == "true" ]]; then
     source_labels = ["__journal_priority_keyword"]
     target_label  = "journal_priority"
   }
+  // Kernel audit records carry no journal PRIORITY at all, so none of the
+  // rules below would give them a level. Listed first: a record that does
+  // have a priority is still overridden by it.
+  rule {
+    source_labels = ["__journal__transport"]
+    regex         = "audit"
+    replacement   = "info"
+    target_label  = "level"
+  }
   rule {
     source_labels = ["__journal_priority_keyword"]
     regex         = "emerg|alert|crit|critical"
@@ -217,7 +226,8 @@ if [[ "${MULTILINE_PYTHON_LOGS}" == "true" ]]; then
 fi
 
 # Leading "<timestamp or [bracket]> LEVEL " severity, as written by Python's
-# logging (HA Core, Supervisor, ESPHome, Music Assistant, Matter Server, ...).
+# logging (HA Core, Supervisor, ESPHome, Music Assistant, ...) and by matter.js
+# (Matter Server), whose extra NOTICE and FATAL map to info and critical.
 #
 # Applied to every journal record, not a container list: the shape is specific
 # enough (line-anchored prefix + UPPERCASE level + whitespace) that it does not
@@ -229,7 +239,7 @@ HA_LEVEL_STAGES=''
 if [[ "${PARSE_HA_LOG_LEVEL}" == "true" ]]; then
     HA_LEVEL_STAGES='
   stage.regex {
-    expression         = "^(?:\\x1b\\[[0-9;]*m)*(?:\\[[^]]+\\]|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][^ ]+)\\s+(?:\\x1b\\[[0-9;]*m)*(?P<ha_level>DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\\s"
+    expression         = "^(?:\\x1b\\[[0-9;]*m)*(?:\\[[^]]+\\]|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][^ ]+)\\s+(?:\\x1b\\[[0-9;]*m)*(?P<ha_level>DEBUG|INFO|NOTICE|WARNING|WARN|ERROR|CRITICAL|FATAL)\\s"
     labels_from_groups = true
   }
 
@@ -238,7 +248,7 @@ if [[ "${PARSE_HA_LOG_LEVEL}" == "true" ]]; then
 
     stage.template {
       source   = "level"
-      template = "{{ if eq .ha_level \"WARN\" }}warning{{ else }}{{ ToLower .ha_level }}{{ end }}"
+      template = "{{ if eq .ha_level \"WARN\" }}warning{{ else if eq .ha_level \"NOTICE\" }}info{{ else if eq .ha_level \"FATAL\" }}critical{{ else }}{{ ToLower .ha_level }}{{ end }}"
     }
 
     stage.labels {
@@ -251,23 +261,36 @@ fi
 # Accepted shapes, all setting app_level:
 #   key/value    - "level=error", "level:warn", "level: info", ", level=x," (logfmt/bunyan)
 #   bare prefix  - "error: something failed" at the very start of the line
-#   s6 prefix    - "s6-rc: info: service x: starting" (every s6-overlay add-on
-#                  prints these to stderr at start/stop, so journal priority
-#                  called all of them error)
+#   s6 prefix    - "s6-rc: info: service x: starting", "cont-init: info: ..."
+#                  (every s6-overlay add-on prints these to stderr at
+#                  start/stop, so journal priority called all of them error)
 #   upper prefix - "INFO:     Shutting down", "INFO:logger:msg", optionally after
-#                  a timestamp: Python logging's default format and uvicorn's.
-#                  Distinct from the HA parser, which needs whitespace after the
-#                  level, not a colon.
+#                  a timestamp or bashio's "[12:00:00] ": Python logging's
+#                  default format, uvicorn's and bashio's. Distinct from the HA
+#                  parser, which needs whitespace after the level, not a colon.
+#   bracketed    - "[ERROR] plugin/errors: ..." (CoreDNS) and
+#                  "21 Dec 10:00:00 - [error] ..." (Node-RED): a whole level
+#                  word in brackets at the start of the line, either case.
 #
 # The bare forms are anchored to ^ so they cannot fire on prose ("...returned
 # error: foo" keeps whatever level it already had), and any other leading token
 # protects the rest ("nginx: info: ..." does not match; only an s6 program
-# name is accepted in front — "s6-rc:", or a path into the overlay such as
-# "/package/admin/s6-overlay/libexec/preinit:").
+# name is accepted in front — "s6-rc:", a path into the overlay such as
+# "/package/admin/s6-overlay/libexec/preinit:", or one of the overlay's legacy
+# stages "cont-init:", "cont-finish:", "services-up:", "fix-attrs:").
 #
 # OpenThread Border Router marks severity with a single bracketed letter
 # ("[N] MeshForwarder-: ..."); a one-letter token is far too ambiguous to match
 # globally, so that mapping is scoped to the OTBR container.
+#
+# Two sources have no level token to parse and are handled by shape instead:
+#   - the Supervisor's image builder ("app_builder_<slug>") streams docker
+#     build progress on stderr; it is info unless the line reports an ERROR.
+#     This runs first so a token found by the parsers below still wins.
+#   - sshd in an SSH add-on logs routine session events (login accepted,
+#     disconnect, listening, shutdown) on stderr. They are relabelled info, never
+#     dropped: "Accepted publickey" is the login audit trail. Failed and
+#     invalid logins are deliberately left alone and stay error.
 #
 # Lines carrying no level token at all — bare prose, stack-trace continuations,
 # object dumps — still fall back to journal_priority, which on stderr means
@@ -277,13 +300,34 @@ if [[ "${PARSE_APP_LOG_LEVEL}" == "true" ]]; then
     # $l below is a Go template variable, not a shell expansion.
     # shellcheck disable=SC2016
     APP_LEVEL_STAGES='
+  stage.match {
+    selector = "{container_name=~\"(addon|app)_builder_.+\"}"
+
+    stage.static_labels {
+      values = { level = "info" }
+    }
+
+    stage.match {
+      selector = "{container_name=~\".+\"} |~ \"(^|[ :])ERROR[: ]|failed to solve\""
+
+      stage.static_labels {
+        values = { level = "error" }
+      }
+    }
+  }
+
   stage.regex {
-    expression         = "(?:(?:^|[\\s,])level[=:]\\s*\"?|^(?:[^\\s:]*s6[-/][^\\s:]*: )?)(?P<app_level>trace|debug|info|warn|warning|error|fatal|panic)\"?(?:[\\s,]|:\\s|$)"
+    expression         = "(?:(?:^|[\\s,])level[=:]\\s*\"?|^(?:(?:[^\\s:]*s6[-/][^\\s:]*|cont-init|cont-finish|services-up|fix-attrs): )?)(?P<app_level>trace|debug|info|warn|warning|error|fatal|panic)\"?(?:[\\s,]|:\\s|$)"
     labels_from_groups = true
   }
 
   stage.regex {
-    expression         = "^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.,]+\\s+)?(?P<app_level>DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL):"
+    expression         = "^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.,]+\\s+|\\[[0-9:]+\\]\\s+)?(?P<app_level>TRACE|DEBUG|INFO|NOTICE|WARNING|WARN|ERROR|CRITICAL|FATAL):"
+    labels_from_groups = true
+  }
+
+  stage.regex {
+    expression         = "^(?:[0-9]{1,2} [A-Z][a-z]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} - )?\\[(?P<app_level>(?i:trace|debug|info|notice|warn|warning|error|fatal|critical|panic))\\]\\s"
     labels_from_groups = true
   }
 
@@ -318,7 +362,7 @@ if [[ "${PARSE_APP_LOG_LEVEL}" == "true" ]]; then
 
     stage.template {
       source   = "level"
-      template = "{{ $l := ToLower .app_level }}{{ if or (eq $l \"trace\") (eq $l \"debug\") }}debug{{ else if eq $l \"info\" }}info{{ else if or (eq $l \"warn\") (eq $l \"warning\") }}warning{{ else if eq $l \"error\" }}error{{ else }}critical{{ end }}"
+      template = "{{ $l := ToLower .app_level }}{{ if or (eq $l \"trace\") (eq $l \"debug\") }}debug{{ else if or (eq $l \"info\") (eq $l \"notice\") }}info{{ else if or (eq $l \"warn\") (eq $l \"warning\") }}warning{{ else if eq $l \"error\" }}error{{ else }}critical{{ end }}"
     }
 
     stage.labels {
@@ -327,6 +371,14 @@ if [[ "${PARSE_APP_LOG_LEVEL}" == "true" ]]; then
 
     stage.label_drop {
       values = ["app_level"]
+    }
+  }
+
+  stage.match {
+    selector = "{container_name=~\".*ssh.*\"} |~ \"^(Accepted [a-z-]+ for |Disconnected from user |Received disconnect from [^ ]+ port [0-9]+:11: |Connection closed by [0-9a-fA-F.:]+ port |Server listening on |Received signal [0-9]+; terminating)\""
+
+    stage.static_labels {
+      values = { level = "info" }
     }
   }
 '
