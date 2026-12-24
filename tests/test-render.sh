@@ -141,6 +141,7 @@ assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '(?P<otbr_level>
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'regex         = "audit"'
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '_builder_'
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'ssh'
+assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'puppet'
 
 cat >"${TMP_DIR}/no-strip.json" <<'JSON'
 {
@@ -161,6 +162,41 @@ cat >"${TMP_DIR}/no-multiline.json" <<'JSON'
 JSON
 render_case no-multiline
 assert_not_contains "${TMP_DIR}/no-multiline.alloy" 'stage.multiline'
+
+# The blank-line drop must run after the ANSI strip, or a line holding only
+# color codes is shipped as an empty message.
+strip_line=$(grep -n 'stage.replace' "${TMP_DIR}/plain.alloy" | head -n 1 | cut -d: -f1)
+blank_line=$(grep -n 'stage.drop' "${TMP_DIR}/plain.alloy" | head -n 1 | cut -d: -f1)
+((strip_line < blank_line)) || fail "blank-line drop must come after the ANSI strip"
+
+# No indented-line joining unless containers are listed
+assert_not_contains "${TMP_DIR}/plain.alloy" 'firstline     = "^[^\\s})\\]]"'
+assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?P<app_level>[Ff]atal) error[: ]"'
+assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\".*puppet.*\"} |~ \"^(CONSOLE ERR|PAGE ERROR) \""'
+assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\".*puppet.*\"} |~ \"^(CONSOLE WAR|REQUEST-FAILED) \""'
+
+cat >"${TMP_DIR}/indent-join.json" <<'JSON'
+{
+  "loki_url": "http://loki.local:3100/loki/api/v1/push",
+  "advanced_auth": false,
+  "join_indented_lines_containers": "addon_020296af_onstar2mqtt.*|my_node_app"
+}
+JSON
+render_case indent-join
+assert_contains "${TMP_DIR}/indent-join.alloy" 'selector = "{container_name=~\"(?:addon|app)_020296af_onstar2mqtt.*|my_node_app\"}"'
+assert_contains "${TMP_DIR}/indent-join.alloy" 'firstline     = "^[^\\s})\\]]"'
+
+cat >"${TMP_DIR}/indent-invalid.json" <<'JSON'
+{
+  "loki_url": "http://loki.local:3100/loki/api/v1/push",
+  "advanced_auth": false,
+  "join_indented_lines_containers": "bad\"container"
+}
+JSON
+if "${RENDERER}" "${TMP_DIR}/indent-invalid.json" "${TMP_DIR}/indent-invalid.alloy" /var/log/journal >"${TMP_DIR}/indent-invalid.log" 2>&1; then
+    fail "join_indented_lines_containers with a quote was accepted"
+fi
+assert_contains "${TMP_DIR}/indent-invalid.log" 'join_indented_lines_containers may only contain'
 
 # drop_message_regex is absent by default: only the blank-line drop exists
 [[ $(grep -Fc 'stage.drop' "${TMP_DIR}/plain.alloy") == 1 ]] \

@@ -49,6 +49,9 @@ configuration:
   multiline_python_logs:
     name: Join multiline Python logs
     description: Re-joins Python tracebacks from Home Assistant Core, Supervisor, and the additional multiline containers into single records.
+  join_indented_lines_containers:
+    name: Join indented lines for containers
+    description: Optional container-name regex for add-ons that print no timestamp (for example Node.js apps). Indented lines and closing brackets are appended to the previous record, so a stack trace or object dump ships as one record.
   drop_message_regex:
     name: Drop messages matching regex
     description: Optional RE2 regex; journal messages matching it are dropped before shipping (for example bluetoothd BLE discovery spam or kernel audit records).

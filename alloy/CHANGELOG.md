@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.1 - 2026-12-23
+
+Found by comparing the Home Assistant journal line by line with what the log backend stored. Nothing was lost or duplicated; these are the mislabels and oddities that comparison turned up.
+
+### Fixed
+- **A line containing only color codes was shipped as an empty record.** The blank-line filter ran before the ANSI strip, so a bare color reset passed the filter and was then stripped to nothing. VictoriaLogs stores such a record as `missing _msg field`. The filter now runs after the strip.
+- `Fatal error while loading config: ...`, printed on stdout by Home Assistant Core's config check, was stored as `info`. `parse_app_log_level` now reads `Fatal error` at the start of a line as `critical`.
+- The Puppet add-on relays its browser's console with no level token, so page errors were stored as `info`. `CONSOLE ERR` and `PAGE ERROR` are now `error`; `CONSOLE WAR` and `REQUEST-FAILED` are `warning`.
+- Every start logged three AppArmor denials in the host audit log: Alloy reading the DMI product UUID and creating `/root/.cache/`, and nginx asking for the `dac_override` capability. None is needed, so the profile now refuses them without logging.
+
+### Added
+- **`join_indented_lines_containers`** — opt-in joining for add-ons that print no timestamp, where `multiline_python_logs` cannot work. Node.js prints an error as a head line followed by an indented stack trace and object dump; each line arrived as its own `error` record (about 90 per failure for one add-on). For the containers you list, indented lines and closing brackets are appended to the previous record. Off by default.
+
 ## 1.7.0 - 2026-12-21
 
 A release about severity labels: several kinds of line were still stored with the wrong `level`, in both directions.

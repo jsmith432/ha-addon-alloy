@@ -1,5 +1,5 @@
 name: Grafana Alloy
-version: "1.7.0"
+version: "1.7.1"
 slug: alloy
 description: >-
   Ship Home Assistant logs to Loki using Grafana Alloy.
@@ -42,6 +42,7 @@ schema:
   parse_app_log_level: "bool?"
   strip_ansi_colors: "bool?"
   multiline_python_logs: "bool?"
+  join_indented_lines_containers: "str?"
   drop_message_regex: "str?"
   journal_max_age: "str?"
   additional_config: "str?"

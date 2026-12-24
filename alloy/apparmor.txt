@@ -9,6 +9,9 @@ profile alloy flags=(attach_disconnected,mediate_deleted) {
   # nginx master calls initgroups()/setuid() when spawning workers.
   capability setgid,
   capability setuid,
+  # nginx also probes dac_override at start and runs fine without it; refuse
+  # quietly so each start does not log an AppArmor denial.
+  deny capability dac_override,
 
   # S6 Overlay and initialization.
   /init ix,
@@ -50,5 +53,11 @@ profile alloy flags=(attach_disconnected,mediate_deleted) {
     /tmp/{,**} rwk,
     /dev/null rw,
     /dev/urandom r,
+
+    # Alloy probes the DMI product UUID and tries to create a cache directory
+    # at start. It needs neither; refuse quietly so each start does not log
+    # two AppArmor denials to the host audit log.
+    deny /sys/devices/virtual/dmi/id/product_uuid r,
+    deny /root/.cache/{,**} w,
   }
 }

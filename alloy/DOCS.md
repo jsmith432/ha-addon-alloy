@@ -143,9 +143,10 @@ INFO:     Application startup complete
 [12:00:01] WARNING: bashio::addon.ingress_port is deprecated
 [ERROR] plugin/errors: 2 example. HTTPS: plugin/forward: no next plugin found
 21 Dec 10:00:00 - [error] [function:watcher] NoConnectionError
+Fatal error while loading config: while parsing a block mapping
 ```
 
-Besides the `level=` key/value form, four line-start forms are recognized:
+Besides the `level=` key/value form, five line-start forms are recognized:
 
 - **Bare prefix** — a lowercase severity at the very start of the line,
   followed by `: `. Many Node-based add-ons log this way.
@@ -160,8 +161,11 @@ Besides the `level=` key/value form, four line-start forms are recognized:
 - **Bracketed level** — a whole severity word in square brackets, in either
   case: `[ERROR] ...` as written by CoreDNS (the Supervisor DNS plugin), or
   Node-RED's `21 Dec 10:00:00 - [error] ...`.
+- **Fatal error** — the words `Fatal error` at the very start of the line, as
+  printed by Home Assistant Core's config check
+  (`Fatal error while loading config: ...`) and by PHP. Labelled `critical`.
 
-All four are anchored to the start of the line, so they do not fire on prose
+All five are anchored to the start of the line, so they do not fire on prose
 that merely contains a severity word:
 
 ```text
@@ -183,7 +187,7 @@ general, so it is mapped for that add-on's container only:
 | `[N]`, `[I]` | `info` |
 | `[D]` | `debug` |
 
-Two sources have no severity token to parse and are recognized by the shape
+Three sources have no severity token to parse and are recognized by the shape
 of the line instead:
 
 - **SSH add-ons.** sshd writes routine session events to stderr, so each
@@ -206,10 +210,19 @@ of the line instead:
 - **Supervisor image builds.** When the Supervisor builds a locally built
   add-on, the build output arrives from an `app_builder_<slug>` container on
   stderr. It is labelled `info` unless the line reports an `ERROR`.
+- **Puppet add-on.** It relays the console of the browser it drives, with no
+  severity token. In any container whose name contains `puppet`:
+
+  | Line starts with | `level` |
+  |------------------|---------|
+  | `CONSOLE ERR`, `PAGE ERROR` | `error` |
+  | `CONSOLE WAR`, `REQUEST-FAILED` | `warning` |
 
 Lines carrying no severity token at all — bare prose, stack-trace
 continuations, object dumps — still fall back to `journal_priority_as_level`,
-which labels anything written to stderr as `error` regardless of content.
+which labels anything written to stderr as `error` regardless of content. For
+an add-on that prints such continuations without timestamps,
+`join_indented_lines_containers` folds them into the record they belong to.
 
 Recognized values:
 
@@ -318,6 +331,8 @@ Recommended setting:
 
 - Keep enabled. Disable only if you need byte-identical original messages.
 
+Blank lines are always dropped. That check runs after this strip, so a line consisting only of color codes is dropped as well instead of shipping as an empty record.
+
 #### `multiline_python_logs`
 
 Re-joins multi-line Python log records — most importantly tracebacks — into a single record before shipping.
@@ -346,6 +361,43 @@ Behavior details:
 Recommended setting:
 
 - Keep enabled. Disable only if you need strict one-journal-entry-per-record shipping.
+
+#### `join_indented_lines_containers`
+
+Optional container-name regex fragment naming containers whose indented lines should be joined to the record above them.
+
+Default: unset (no container is affected).
+
+Example:
+
+```yaml
+join_indented_lines_containers: "app_020296af_onstar2mqtt.*"
+```
+
+Why this exists:
+
+- `multiline_python_logs` needs every record to start with a timestamp. Many Node.js add-ons print none. An error is a head line, then an indented stack trace, then an indented object dump closed by `}`:
+
+  ```text
+  Authentication failed: OPError: expected 200 OK, got: 404 Not Found
+      at processResponse (/app/node_modules/openid-client/lib/helpers/process_response.js:41:11)
+      at Client.grant (/app/node_modules/openid-client/lib/client.js:1381:22)
+    error: 'expected 200 OK, got: 404 Not Found'
+  }
+  ```
+
+  Journald stores each of those lines separately, so one failure can arrive as dozens of `error` records.
+
+Behavior details:
+
+- For the listed containers, a new record starts at any line that does not begin with whitespace or a closing bracket (`}`, `]`, `)`). Everything else is appended to the previous record.
+- Same limits as the Python joiner: a partial record is flushed after 3 seconds, and records are capped at 256 lines.
+- The joined record keeps the timestamp and `level` of its first line.
+
+Notes:
+
+- List only containers whose output really has that shape. An add-on that indents unrelated lines would have them glued to whatever came before.
+- Container names follow the same rules as `parse_python_log_containers`: `addon_` and `app_` are interchangeable, and only letters, digits, and the regex characters `_ . - | * + ? ( ) [ ] { } ^ $` are accepted.
 
 #### `drop_message_regex`
 
@@ -443,7 +495,7 @@ Use it to inspect component health, view the pipeline DAG, live-stream component
 - **Authentication rejected**: confirm `advanced_auth`, `auth_type`, and the selected mode's credential fields. Do not place credentials directly in `loki_url`.
 - **App crashes on start**: check the app log for Alloy config errors. Set `log_level: debug` only if needed.
 - **`level="error"` on routine add-on logs**: keep `journal_priority_as_level: true`, but enable `parse_app_log_level` and `parse_ha_log_level` so app severity overrides stream priority. Lines that carry no severity at all (plain prose written to stderr) cannot be corrected and keep the stream's level.
-- **Tracebacks from an add-on arrive one line per record**: add its container to `parse_python_log_containers`.
+- **Tracebacks from an add-on arrive one line per record**: add its container to `parse_python_log_containers` if it starts every record with a timestamp, or to `join_indented_lines_containers` if it prints none.
 - **"timestamp too old" in Loki**: normal on first start if Alloy reads older journal entries; usually resolves once it catches up.
 
 ## Support

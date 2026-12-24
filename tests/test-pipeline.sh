@@ -66,6 +66,7 @@ jq -n --arg extra "${extra}" '{
   parse_ha_log_level: true,
   parse_app_log_level: true,
   parse_python_log_containers: "addon_5c53de3b_esphome|app_core_zwave_js",
+  join_indented_lines_containers: "addon_node_app",
   drop_message_regex: "DROP-THIS-[0-9]+",
   additional_config: $extra
 }' >"${TMP_DIR}/options.json"
@@ -147,6 +148,20 @@ app_builder_abc_alloy|error|#8 1.352 Reading package lists... #build-step
 app_builder_abc_alloy|error|#10 ERROR: process "/bin/sh -c false" did not complete successfully: exit code: 1 #build-error
 app_builder_abc_alloy|error|ERROR: failed to solve: process did not complete successfully #build-failed
 addon_builder_abc_alloy|error|#5 DONE 0.0s #build-old-prefix
+app_x|info|Fatal error while loading config: while parsing a block mapping #fatal-error
+app_x|info|there was a Fatal error in the middle #fatal-prose
+app_0f1cc410_puppet|info|CONSOLE ERR Failed to load resource: net::ERR_FAILED #pup-console-err
+app_0f1cc410_puppet|info|PAGE ERROR NetworkError: A network error occurred. #pup-page-error
+app_0f1cc410_puppet|info|CONSOLE WAR deprecated API used #pup-console-war
+app_0f1cc410_puppet|info|REQUEST-FAILED net::ERR_FAILED https://example.test/font.woff #pup-request-failed
+app_0f1cc410_puppet|info|Rendering page took 1200ms #pup-plain
+app_x|info|CONSOLE ERR printed by some other container #pup-wrong-container
+app_x|info|${ESC}[0m
+app_node_app|error|Authentication failed: OPError: expected 200 OK, got: 404 Not Found #node-head
+app_node_app|error|    at processResponse (/app/node_modules/openid-client/lib/helpers/process_response.js:41:11)
+app_node_app|error|  error: 'expected 200 OK, got: 404 Not Found' #node-mid
+app_node_app|error|} #node-tail
+app_node_app|error|Attempting OpenID discovery #node-next
 app_x|error|[N] not from otbr #otbr-wrong-container
 app_x|error|plain line with DROP-THIS-42 inside #dropped
 app_x|error|   
@@ -320,8 +335,28 @@ assert_level '#otbr-wrong-container' error
 
 # drops
 assert_absent '#dropped'
+# ...including a line that is empty only once its color codes are stripped
 blank=$(grep -c 'entry=" *" ' "${ECHOED}" || true)
 [[ "${blank}" == 0 ]] || fail "whitespace-only line was shipped"
+
+# "Fatal error" at line start, nowhere else
+assert_level '#fatal-error' critical
+assert_level '#fatal-prose' info
+
+# Puppet relays the browser console without a level token
+assert_level '#pup-console-err' error
+assert_level '#pup-page-error' error
+assert_level '#pup-console-war' warning
+assert_level '#pup-request-failed' warning
+assert_level '#pup-plain' info
+assert_level '#pup-wrong-container' info
+
+# join_indented_lines_containers (listed with the old addon_ prefix): indented
+# lines and a closing bracket join the head; the next flush-left line does not
+assert_level '#node-tail' error
+assert_has   '#node-tail' '#node-head'
+assert_has   '#node-tail' '#node-mid'
+assert_lacks '#node-next' '#node-head'
 
 # multiline joining: Core, and a container listed with the old addon_ prefix
 assert_level '#ha-trace-tail' error

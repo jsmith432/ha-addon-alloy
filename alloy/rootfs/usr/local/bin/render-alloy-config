@@ -38,6 +38,7 @@ PARSE_APP_LOG_LEVEL=$(jq -r '.parse_app_log_level | if . == null then true else 
 STRIP_ANSI_COLORS=$(jq -r '.strip_ansi_colors | if . == null then true else . end' "${OPTIONS_FILE}")
 MULTILINE_PYTHON_LOGS=$(jq -r '.multiline_python_logs | if . == null then true else . end' "${OPTIONS_FILE}")
 PARSE_PYTHON_LOG_CONTAINERS=$(jq -r '.parse_python_log_containers // ""' "${OPTIONS_FILE}" | trim)
+JOIN_INDENTED_LINES_CONTAINERS=$(jq -r '.join_indented_lines_containers // ""' "${OPTIONS_FILE}" | trim)
 JOURNAL_MAX_AGE=$(jq -r '.journal_max_age // "7h"' "${OPTIONS_FILE}" | trim)
 DROP_MESSAGE_REGEX=$(jq -r '.drop_message_regex // ""' "${OPTIONS_FILE}" | trim)
 ADDITIONAL_CONFIG=$(jq -r '.additional_config // ""' "${OPTIONS_FILE}")
@@ -66,6 +67,12 @@ fi
 if [[ -n "${PARSE_PYTHON_LOG_CONTAINERS}" ]] \
     && ! printf '%s' "${PARSE_PYTHON_LOG_CONTAINERS}" | grep -Eq '^[][A-Za-z0-9_.|*+?(){}^$-]+$'; then
     echo "parse_python_log_containers may only contain letters, digits, and the regex characters _ . - | * + ? ( ) [ ] { } ^ \$" >&2
+    exit 65
+fi
+
+if [[ -n "${JOIN_INDENTED_LINES_CONTAINERS}" ]] \
+    && ! printf '%s' "${JOIN_INDENTED_LINES_CONTAINERS}" | grep -Eq '^[][A-Za-z0-9_.|*+?(){}^$-]+$'; then
+    echo "join_indented_lines_containers may only contain letters, digits, and the regex characters _ . - | * + ? ( ) [ ] { } ^ \$" >&2
     exit 65
 fi
 
@@ -225,6 +232,29 @@ if [[ "${MULTILINE_PYTHON_LOGS}" == "true" ]]; then
 '
 fi
 
+# Opt-in joining for containers that print NO timestamp, where the Python
+# joiner cannot work: Node.js prints an error as a head line followed by an
+# indented stack trace and an indented object dump closed by "}". Here a record
+# starts at any line that does not begin with whitespace or a closing bracket;
+# everything else is appended to the previous record. Off unless containers are
+# listed, because it is only right for output shaped like that.
+INDENT_JOIN_STAGES=''
+if [[ -n "${JOIN_INDENTED_LINES_CONTAINERS}" ]]; then
+    INDENT_JOIN_SELECTOR=$(printf '%s' "${JOIN_INDENTED_LINES_CONTAINERS}" \
+        | sed -E 's/(^|[^A-Za-z0-9_])(addon|app)_/\1(?:addon|app)_/g')
+    INDENT_JOIN_STAGES='
+  stage.match {
+    selector = "{container_name=~\"'"${INDENT_JOIN_SELECTOR}"'\"}"
+
+    stage.multiline {
+      firstline     = "^[^\\s})\\]]"
+      max_wait_time = "3s"
+      max_lines     = 256
+    }
+  }
+'
+fi
+
 # Leading "<timestamp or [bracket]> LEVEL " severity, as written by Python's
 # logging (HA Core, Supervisor, ESPHome, Music Assistant, ...) and by matter.js
 # (Matter Server), whose extra NOTICE and FATAL map to info and critical.
@@ -271,6 +301,9 @@ fi
 #   bracketed    - "[ERROR] plugin/errors: ..." (CoreDNS) and
 #                  "21 Dec 10:00:00 - [error] ..." (Node-RED): a whole level
 #                  word in brackets at the start of the line, either case.
+#   fatal error  - "Fatal error while loading config: ..." (HA Core's config
+#                  check, on stdout) and "Fatal error: ..." (PHP and others):
+#                  the two words at the very start of the line; critical.
 #
 # The bare forms are anchored to ^ so they cannot fire on prose ("...returned
 # error: foo" keeps whatever level it already had), and any other leading token
@@ -283,7 +316,7 @@ fi
 # ("[N] MeshForwarder-: ..."); a one-letter token is far too ambiguous to match
 # globally, so that mapping is scoped to the OTBR container.
 #
-# Two sources have no level token to parse and are handled by shape instead:
+# Three sources have no level token to parse and are handled by shape instead:
 #   - the Supervisor's image builder ("app_builder_<slug>") streams docker
 #     build progress on stderr; it is info unless the line reports an ERROR.
 #     This runs first so a token found by the parsers below still wins.
@@ -291,6 +324,8 @@ fi
 #     disconnect, listening, shutdown) on stderr. They are relabelled info, never
 #     dropped: "Accepted publickey" is the login audit trail. Failed and
 #     invalid logins are deliberately left alone and stay error.
+#   - the Puppet add-on relays the browser it drives on stdout: "CONSOLE ERR"
+#     and "PAGE ERROR" become error, "CONSOLE WAR" and "REQUEST-FAILED" warning.
 #
 # Lines carrying no level token at all — bare prose, stack-trace continuations,
 # object dumps — still fall back to journal_priority, which on stderr means
@@ -328,6 +363,11 @@ if [[ "${PARSE_APP_LOG_LEVEL}" == "true" ]]; then
 
   stage.regex {
     expression         = "^(?:[0-9]{1,2} [A-Z][a-z]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} - )?\\[(?P<app_level>(?i:trace|debug|info|notice|warn|warning|error|fatal|critical|panic))\\]\\s"
+    labels_from_groups = true
+  }
+
+  stage.regex {
+    expression         = "^(?P<app_level>[Ff]atal) error[: ]"
     labels_from_groups = true
   }
 
@@ -379,6 +419,22 @@ if [[ "${PARSE_APP_LOG_LEVEL}" == "true" ]]; then
 
     stage.static_labels {
       values = { level = "info" }
+    }
+  }
+
+  stage.match {
+    selector = "{container_name=~\".*puppet.*\"} |~ \"^(CONSOLE ERR|PAGE ERROR) \""
+
+    stage.static_labels {
+      values = { level = "error" }
+    }
+  }
+
+  stage.match {
+    selector = "{container_name=~\".*puppet.*\"} |~ \"^(CONSOLE WAR|REQUEST-FAILED) \""
+
+    stage.static_labels {
+      values = { level = "warning" }
     }
   }
 '
@@ -435,12 +491,14 @@ ${LEVEL_RULES}
 
 // --- Process journal logs ---
 loki.process "journal" {
+${ANSI_STRIP_STAGE}
+  // After the ANSI strip, so a line holding only color codes is dropped too.
   stage.drop {
     expression = "^\\\\s*$"
   }
-${ANSI_STRIP_STAGE}
 ${DROP_MESSAGE_STAGE}
 ${MULTILINE_STAGES}
+${INDENT_JOIN_STAGES}
 ${HA_LEVEL_STAGES}
 ${APP_LEVEL_STAGES}
   forward_to = [loki.write.loki.receiver]
