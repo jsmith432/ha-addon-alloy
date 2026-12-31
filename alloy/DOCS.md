@@ -146,7 +146,7 @@ INFO:     Application startup complete
 Fatal error while loading config: while parsing a block mapping
 ```
 
-Besides the `level=` key/value form, five line-start forms are recognized:
+Besides the `level=` key/value form, six line-start forms are recognized:
 
 - **Bare prefix** — a lowercase severity at the very start of the line,
   followed by `: `. Many Node-based add-ons log this way.
@@ -164,8 +164,12 @@ Besides the `level=` key/value form, five line-start forms are recognized:
 - **Fatal error** — the words `Fatal error` at the very start of the line, as
   printed by Home Assistant Core's config check
   (`Fatal error while loading config: ...`) and by PHP. Labelled `critical`.
+- **libwebsockets / ttyd** — `[2026/12/24 07:04:43:1234] N: ...`, written on
+  stderr by the web terminal many add-ons embed. The letter is the level: `E`
+  is `error`, `W` is `warning`, `D` is `debug`, and `N`, `I` and `U` are
+  `info`.
 
-All five are anchored to the start of the line, so they do not fire on prose
+All six are anchored to the start of the line, so they do not fire on prose
 that merely contains a severity word:
 
 ```text
@@ -187,7 +191,7 @@ general, so it is mapped for that add-on's container only:
 | `[N]`, `[I]` | `info` |
 | `[D]` | `debug` |
 
-Three sources have no severity token to parse and are recognized by the shape
+Four sources have no severity token to parse and are recognized by the shape
 of the line instead:
 
 - **SSH add-ons.** sshd writes routine session events to stderr, so each
@@ -217,6 +221,11 @@ of the line instead:
   |------------------|---------|
   | `CONSOLE ERR`, `PAGE ERROR` | `error` |
   | `CONSOLE WAR`, `REQUEST-FAILED` | `warning` |
+- **MCP server add-ons.** Servers built on FastMCP print a boxed start banner
+  on stderr. In any container whose name contains `mcp`, a line drawn as a box
+  row (it starts and ends with a box edge such as `│`) is labelled `info`. A
+  Rich traceback is drawn in the same kind of box, so its boxed rows are
+  `info` too; the `ERROR` line that announces it keeps its level.
 
 Lines carrying no severity token at all — bare prose, stack-trace
 continuations, object dumps — still fall back to `journal_priority_as_level`,
@@ -354,9 +363,10 @@ Scope:
 
 Behavior details:
 
-- A partial record is flushed after 3 seconds of no continuation, and records are capped at 256 lines.
+- A partial record is flushed after 1 second of no continuation, and records are capped at 256 lines.
 - The joined record carries the timestamp and (with `parse_ha_log_level`) the severity of its first line, so a whole traceback ships as one `level=error` record.
-- Buffering adds up to 3 seconds of delivery latency to the last record in a burst from these containers.
+- Buffering adds about 1 second of delivery latency to the last record in a burst from these containers.
+- A line still held in that buffer when the add-on stops or restarts is lost. The hold time was 3 seconds before 1.7.2; it is kept short to narrow that window.
 
 Recommended setting:
 
@@ -391,7 +401,7 @@ Why this exists:
 Behavior details:
 
 - For the listed containers, a new record starts at any line that does not begin with whitespace or a closing bracket (`}`, `]`, `)`). Everything else is appended to the previous record.
-- Same limits as the Python joiner: a partial record is flushed after 3 seconds, and records are capped at 256 lines.
+- A partial record is flushed after 1 second, as in the Python joiner. Records are capped at 1024 lines, because a Node.js object dump of a failed HTTP request runs to several hundred.
 - The joined record keeps the timestamp and `level` of its first line.
 
 Notes:
@@ -496,6 +506,7 @@ Use it to inspect component health, view the pipeline DAG, live-stream component
 - **App crashes on start**: check the app log for Alloy config errors. Set `log_level: debug` only if needed.
 - **`level="error"` on routine add-on logs**: keep `journal_priority_as_level: true`, but enable `parse_app_log_level` and `parse_ha_log_level` so app severity overrides stream priority. Lines that carry no severity at all (plain prose written to stderr) cannot be corrected and keep the stream's level.
 - **Tracebacks from an add-on arrive one line per record**: add its container to `parse_python_log_containers` if it starts every record with a timestamp, or to `join_indented_lines_containers` if it prints none.
+- **The last line before an add-on restart is missing**: a line read in the final second or so before this add-on stops can be lost, mostly from containers whose records are joined. Updating or restarting the add-on at a quiet moment avoids it.
 - **"timestamp too old" in Loki**: normal on first start if Alloy reads older journal entries; usually resolves once it catches up.
 
 ## Support

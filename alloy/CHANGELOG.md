@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.2 - 2026-12-31
+
+From a review of a week of stored records after 1.7.1.
+
+### Fixed
+- **A line logged just before the add-on stopped could be lost.** The multi-line joiners held the last line of a burst for 3 seconds in case a continuation followed. If the add-on stopped or restarted in that time, Alloy released the line into a writer that had already shut down. The hold time is now 1 second, which narrows the window; it cannot be closed completely.
+- **A long object dump was still cut in two.** `join_indented_lines_containers` capped a record at 256 lines, and the dump of a failed HTTP request from a Node.js add-on runs to about 300. The cap for that joiner is now 1024.
+- **Messages from the SSH add-on ended in a carriage return.** sshd ends its lines with CR LF and journald keeps the CR. A trailing carriage return is now removed from every message.
+- Lines from ttyd, the web terminal many add-ons embed (`[2026/12/24 07:04:43:1234] N: ...`), are written on stderr and were stored as `error`. `parse_app_log_level` now reads the libwebsockets level letter.
+- The boxed start banner of FastMCP-based MCP server add-ons, also on stderr, was stored as `error` on every start. In containers whose name contains `mcp`, box rows are now `info`.
+
+### Changed
+- Grafana Alloy 1.22.1 → 1.23.0. None of its breaking changes touch the components this add-on uses.
+
 ## 1.7.1 - 2026-12-23
 
 Found by comparing the Home Assistant journal line by line with what the log backend stored. Nothing was lost or duplicated; these are the mislabels and oddities that comparison turned up.

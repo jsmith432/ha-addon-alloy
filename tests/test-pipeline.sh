@@ -102,6 +102,9 @@ done
 # | message. Every message ends in a unique #tag used to find it afterwards.
 # A stream's lines are sent in order, one timestamp apart.
 ESC=$'\x1b'
+CR=$'\r'
+# A Node object dump longer than the Python joiner's 256-line cap.
+LONG_DUMP=$(for i in $(seq 1 300); do printf 'app_node_app|error|    field%s: true,\n' "${i}"; done)
 CASES=$(cat <<CASES_EOF
 app_x|error|s6-rc: info: service legacy-services: starting #s6-info
 app_x|error|s6-rc: warning: unable to do the thing #s6-warn
@@ -162,6 +165,23 @@ app_node_app|error|    at processResponse (/app/node_modules/openid-client/lib/h
 app_node_app|error|  error: 'expected 200 OK, got: 404 Not Found' #node-mid
 app_node_app|error|} #node-tail
 app_node_app|error|Attempting OpenID discovery #node-next
+app_node_app|error|<ref *1> ClientRequest { #long-head
+${LONG_DUMP}
+app_node_app|error|} #long-tail
+app_node_app|error|No response received from server #long-next
+app_core_ssh|error|Accepted publickey for root from 192.0.2.10 port 59529 ssh2 #ssh-cr${CR}
+app_x|info|${CR}
+app_x|error|[2026/12/24 07:04:43:1234] N: ttyd 1.7.7 (libwebsockets 4.3.3) #lws-notice
+app_x|error|[2026/12/24 07:04:44:0001] N:   start command: tmux -u new -A -s homeassistant bash -l #lws-indent
+app_x|info|[2026/12/24 07:04:45:0002] E: bind failed #lws-error
+app_x|error|[2026/12/24 07:04:46:0003] W: slow client #lws-warn
+app_x|error|[2026/12/24 07:04:47:0004] D: chatter #lws-debug
+app_x|error|[2026/12/24 07:04:48] N: no fraction, not libwebsockets #lws-plain
+app_81f33d0f_ha_mcp|error|╭──────────────────────────────────╮
+app_81f33d0f_ha_mcp|error|│          FastMCP 3.0.0           │
+app_81f33d0f_ha_mcp|error|╰──────────────────────────────────╯
+app_81f33d0f_ha_mcp|error|│ a line that only starts like a box row #mcp-open
+app_x|error|│   boxed line in another container    │
 app_x|error|[N] not from otbr #otbr-wrong-container
 app_x|error|plain line with DROP-THIS-42 inside #dropped
 app_x|error|   
@@ -204,8 +224,8 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/jso
     --data-binary "${payload}" "http://127.0.0.1:${PUSH_PORT}/loki/api/v1/push")
 [[ "${code}" == 204 ]] || { echo "FAIL: push returned HTTP ${code}" >&2; exit 1; }
 
-# The multiline stage holds the last record of a stream for max_wait_time (3s).
-sleep 5
+# The multiline stage holds the last record of a stream for max_wait_time (1s).
+sleep 4
 kill "${ALLOY_PID}" 2>/dev/null || true
 wait "${ALLOY_PID}" 2>/dev/null || true
 ALLOY_PID=''
@@ -358,6 +378,32 @@ assert_has   '#node-tail' '#node-head'
 assert_has   '#node-tail' '#node-mid'
 assert_lacks '#node-next' '#node-head'
 
+# ...and a dump longer than 256 lines still arrives as one record
+assert_has   '#long-tail' '#long-head'
+assert_has   '#long-tail' 'field300: true,'
+assert_lacks '#long-next' '#long-tail'
+
+# trailing carriage return is removed; a line holding only a CR is dropped
+assert_level '#ssh-cr' info
+if grep -F 'component_id=loki.echo.out' "${OUT}" | grep -Fq '\r'; then
+    fail "a carriage return was shipped"
+fi
+
+# libwebsockets / ttyd level letter
+assert_level '#lws-notice' info
+assert_level '#lws-indent' info
+assert_level '#lws-error' error
+assert_level '#lws-warn' warning
+assert_level '#lws-debug' debug
+assert_level '#lws-plain' error
+
+# FastMCP start banner: box rows are info, only in an mcp container
+[[ $(grep -F 'container_name=\"app_81f33d0f_ha_mcp\"' "${ECHOED}" | grep -Fc 'level=\"info\"') == 3 ]] \
+    || fail "FastMCP banner rows are not info"
+assert_level '#mcp-open' error
+grep -F 'boxed line in another container' "${ECHOED}" | grep -Fq 'level=\"error\"' \
+    || fail "box row outside an mcp container changed level"
+
 # multiline joining: Core, and a container listed with the old addon_ prefix
 assert_level '#ha-trace-tail' error
 assert_has   '#ha-trace-tail' '#ha-trace-head'
@@ -371,8 +417,8 @@ assert_lacks '#unlisted-cont' '#unlisted-first'
 assert_level '#unlisted-cont' error
 
 # helper labels must not leak into the shipped stream
-if grep -Eq '(app_level|otbr_level)=' "${ECHOED}"; then
-    fail "internal app_level/otbr_level label leaked into shipped records"
+if grep -Eq '(app_level|otbr_level|lws_level)=' "${ECHOED}"; then
+    fail "internal app_level/otbr_level/lws_level label leaked into shipped records"
 fi
 
 if ((failures > 0)); then

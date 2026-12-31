@@ -78,7 +78,8 @@ multiline_line=$(grep -n -m1 'stage.multiline' "${TMP_DIR}/plain.alloy" | cut -d
 ((strip_line < multiline_line)) || fail "ANSI stripping must run before multiline joining"
 ((multiline_line < ha_line)) || fail "multiline joining must run before HA parsing"
 assert_contains "${TMP_DIR}/plain.alloy" 'firstline     = "^(?:\\x1b\\[[0-9;]*m)*(?:\\[[^]]+\\]|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})"'
-assert_contains "${TMP_DIR}/plain.alloy" 'max_wait_time = "3s"'
+assert_contains "${TMP_DIR}/plain.alloy" 'max_wait_time = "1s"'
+assert_not_contains "${TMP_DIR}/plain.alloy" 'max_wait_time = "3s"'
 assert_contains "${TMP_DIR}/plain.alloy" 'expression = "(\\x1b\\[[0-9;]*m)"'
 assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?:\\x1b\\[[0-9;]*m)*(?:\\[[^]]+\\]|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][^ ]+)\\s+'
 assert_contains "${TMP_DIR}/plain.alloy" '(?P<ha_level>DEBUG|INFO|NOTICE|WARNING|WARN|ERROR|CRITICAL|FATAL)'
@@ -142,6 +143,8 @@ assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'regex         =
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" '_builder_'
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'ssh'
 assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'puppet'
+assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'lws_level'
+assert_not_contains "${TMP_DIR}/matrix-false-false-false.alloy" 'mcp'
 
 cat >"${TMP_DIR}/no-strip.json" <<'JSON'
 {
@@ -151,7 +154,9 @@ cat >"${TMP_DIR}/no-strip.json" <<'JSON'
 }
 JSON
 render_case no-strip
-assert_not_contains "${TMP_DIR}/no-strip.alloy" 'stage.replace'
+assert_not_contains "${TMP_DIR}/no-strip.alloy" 'expression = "(\\x1b'
+# the carriage-return strip does not depend on the option
+assert_contains "${TMP_DIR}/no-strip.alloy" 'expression = "(\\r+)$"'
 
 cat >"${TMP_DIR}/no-multiline.json" <<'JSON'
 {
@@ -172,6 +177,8 @@ blank_line=$(grep -n 'stage.drop' "${TMP_DIR}/plain.alloy" | head -n 1 | cut -d:
 # No indented-line joining unless containers are listed
 assert_not_contains "${TMP_DIR}/plain.alloy" 'firstline     = "^[^\\s})\\]]"'
 assert_contains "${TMP_DIR}/plain.alloy" 'expression         = "^(?P<app_level>[Ff]atal) error[: ]"'
+assert_contains "${TMP_DIR}/plain.alloy" '(?P<lws_level>[EWNIDU]): "'
+assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\".*mcp.*\"} |~ \"^[╭│╰].*[╮│╯]$\""'
 assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\".*puppet.*\"} |~ \"^(CONSOLE ERR|PAGE ERROR) \""'
 assert_contains "${TMP_DIR}/plain.alloy" 'selector = "{container_name=~\".*puppet.*\"} |~ \"^(CONSOLE WAR|REQUEST-FAILED) \""'
 
@@ -185,6 +192,7 @@ JSON
 render_case indent-join
 assert_contains "${TMP_DIR}/indent-join.alloy" 'selector = "{container_name=~\"(?:addon|app)_020296af_onstar2mqtt.*|my_node_app\"}"'
 assert_contains "${TMP_DIR}/indent-join.alloy" 'firstline     = "^[^\\s})\\]]"'
+assert_contains "${TMP_DIR}/indent-join.alloy" 'max_lines     = 1024'
 
 cat >"${TMP_DIR}/indent-invalid.json" <<'JSON'
 {

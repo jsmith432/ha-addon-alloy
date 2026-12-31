@@ -217,6 +217,12 @@ fi
 # fragments. Re-join them per container stream: a record starts at the leading
 # timestamp (or bracket prefix) that every real Python-style log line carries;
 # anything else is a continuation of the previous record.
+#
+# max_wait_time is how long the last line of a stream is held back waiting for
+# a continuation. Keep it short: a line still held when the add-on stops is
+# lost (Alloy flushes it into a writer that has already shut down, while the
+# journal position has moved past it). The lines of one record are written
+# together, so one second is ample.
 MULTILINE_STAGES=''
 if [[ "${MULTILINE_PYTHON_LOGS}" == "true" ]]; then
     MULTILINE_STAGES='
@@ -225,7 +231,7 @@ if [[ "${MULTILINE_PYTHON_LOGS}" == "true" ]]; then
 
     stage.multiline {
       firstline     = "^(?:\\x1b\\[[0-9;]*m)*(?:\\[[^]]+\\]|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})"
-      max_wait_time = "3s"
+      max_wait_time = "1s"
       max_lines     = 256
     }
   }
@@ -237,7 +243,9 @@ fi
 # indented stack trace and an indented object dump closed by "}". Here a record
 # starts at any line that does not begin with whitespace or a closing bracket;
 # everything else is appended to the previous record. Off unless containers are
-# listed, because it is only right for output shaped like that.
+# listed, because it is only right for output shaped like that. max_lines is
+# higher than for Python: a Node object dump of an HTTP error runs to several
+# hundred lines, and a record that reaches the cap is cut in two.
 INDENT_JOIN_STAGES=''
 if [[ -n "${JOIN_INDENTED_LINES_CONTAINERS}" ]]; then
     INDENT_JOIN_SELECTOR=$(printf '%s' "${JOIN_INDENTED_LINES_CONTAINERS}" \
@@ -248,8 +256,8 @@ if [[ -n "${JOIN_INDENTED_LINES_CONTAINERS}" ]]; then
 
     stage.multiline {
       firstline     = "^[^\\s})\\]]"
-      max_wait_time = "3s"
-      max_lines     = 256
+      max_wait_time = "1s"
+      max_lines     = 1024
     }
   }
 '
@@ -316,7 +324,12 @@ fi
 # ("[N] MeshForwarder-: ..."); a one-letter token is far too ambiguous to match
 # globally, so that mapping is scoped to the OTBR container.
 #
-# Three sources have no level token to parse and are handled by shape instead:
+# libwebsockets (and ttyd, the web terminal many add-ons embed) writes
+# "[2026/12/24 07:04:43:1234] N: ..." on stderr, where the letter is the level:
+# E error, W warning, N notice, I info, D debug, U user. The slash-separated
+# date with a four-digit fraction is specific enough to match in any container.
+#
+# Four sources have no level token to parse and are handled by shape instead:
 #   - the Supervisor's image builder ("app_builder_<slug>") streams docker
 #     build progress on stderr; it is info unless the line reports an ERROR.
 #     This runs first so a token found by the parsers below still wins.
@@ -326,6 +339,9 @@ fi
 #     invalid logins are deliberately left alone and stay error.
 #   - the Puppet add-on relays the browser it drives on stdout: "CONSOLE ERR"
 #     and "PAGE ERROR" become error, "CONSOLE WAR" and "REQUEST-FAILED" warning.
+#   - MCP server add-ons built on FastMCP print a boxed start banner on stderr.
+#     A line drawn as a box row (starts with a box edge, ends with one) in a
+#     container whose name contains "mcp" is info.
 #
 # Lines carrying no level token at all — bare prose, stack-trace continuations,
 # object dumps — still fall back to journal_priority, which on stderr means
@@ -369,6 +385,28 @@ if [[ "${PARSE_APP_LOG_LEVEL}" == "true" ]]; then
   stage.regex {
     expression         = "^(?P<app_level>[Ff]atal) error[: ]"
     labels_from_groups = true
+  }
+
+  stage.regex {
+    expression         = "^\\[[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}:[0-9]{4}\\] (?P<lws_level>[EWNIDU]): "
+    labels_from_groups = true
+  }
+
+  stage.match {
+    selector = "{lws_level=~\".+\"}"
+
+    stage.template {
+      source   = "level"
+      template = "{{ if eq .lws_level \"E\" }}error{{ else if eq .lws_level \"W\" }}warning{{ else if eq .lws_level \"D\" }}debug{{ else }}info{{ end }}"
+    }
+
+    stage.labels {
+      values = { level = "" }
+    }
+
+    stage.label_drop {
+      values = ["lws_level"]
+    }
   }
 
   stage.match {
@@ -437,6 +475,14 @@ if [[ "${PARSE_APP_LOG_LEVEL}" == "true" ]]; then
       values = { level = "warning" }
     }
   }
+
+  stage.match {
+    selector = "{container_name=~\".*mcp.*\"} |~ \"^[╭│╰].*[╮│╯]$\""
+
+    stage.static_labels {
+      values = { level = "info" }
+    }
+  }
 '
 fi
 
@@ -492,7 +538,14 @@ ${LEVEL_RULES}
 // --- Process journal logs ---
 loki.process "journal" {
 ${ANSI_STRIP_STAGE}
-  // After the ANSI strip, so a line holding only color codes is dropped too.
+  // A program writing to a terminal ends its lines with CR LF; journald keeps
+  // the CR (a login daemon in a terminal add-on does this on every line).
+  stage.replace {
+    expression = "(\\\\r+)$"
+    replace    = ""
+  }
+
+  // After the strips, so a line holding only color codes or a CR is dropped too.
   stage.drop {
     expression = "^\\\\s*$"
   }

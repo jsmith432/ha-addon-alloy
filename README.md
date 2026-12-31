@@ -124,23 +124,25 @@ INFO:     Application startup complete
 Fatal error while loading config: while parsing a block mapping
 ```
 
-Besides the `level=` key/value form, five line-start forms are recognized:
+Besides the `level=` key/value form, six line-start forms are recognized:
 
 - **Bare prefix** — a lowercase severity at the very start of the line followed by `: `, common in Node-based add-ons.
 - **s6 prefix** — the same, behind an `s6-*:` program name or one of s6-overlay's legacy stages (`cont-init:`, `cont-finish:`, `services-up:`, `fix-attrs:`). Every s6-overlay based add-on prints `s6-rc: info: ...` to stderr when it starts and stops, which journald alone labels as errors.
 - **Uppercase prefix** — `INFO:`, `WARNING:`, `ERROR:` and so on, optionally after a timestamp or bashio's `[HH:MM:SS]`: the default format of Python's `logging`, of uvicorn and of bashio.
 - **Bracketed level** — a whole severity word in square brackets, either case: `[ERROR] ...` as written by CoreDNS (the Supervisor DNS plugin), or Node-RED's `21 Dec 10:00:00 - [error] ...`. Brackets around anything else (`[homeassistant.core]`, `[audit]`) are ignored.
 - **Fatal error** — the words `Fatal error` at the very start of the line, as printed by Home Assistant Core's config check (`Fatal error while loading config: ...`) and by PHP. Labelled `critical`.
+- **libwebsockets / ttyd** — `[2026/12/24 07:04:43:1234] N: ...`, written on stderr by the web terminal many add-ons embed. The letter is the level: `E` → `error`, `W` → `warning`, `D` → `debug`, and `N`, `I`, `U` → `info`.
 
-All five are anchored to the start of the line, so `the call returned error: foo` does not match, any other leading token blocks it (`nginx: info: ...` does not match), and a delimiter is required after the token so `errors were encountered` and `INFORMATION: ...` do not either.
+All six are anchored to the start of the line, so `the call returned error: foo` does not match, any other leading token blocks it (`nginx: info: ...` does not match), and a delimiter is required after the token so `errors were encountered` and `INFORMATION: ...` do not either.
 
 Logs from the OpenThread Border Router add-on use a single bracketed letter (`[N] MeshForwarder-: ...`). That form is mapped for that container only — `[C]` → `critical`, `[W]` → `warning`, `[N]`/`[I]` → `info`, `[D]` → `debug` — because a one-letter marker is too ambiguous to match anywhere else.
 
-Three sources have no severity token to parse and are handled by the shape of the line instead:
+Four sources have no severity token to parse and are handled by the shape of the line instead:
 
 - **SSH add-ons** — sshd writes routine session events (`Accepted publickey for ...`, `Disconnected from user ...`, `Received disconnect from ...`, `Connection closed by <address>`, `Server listening on ...`, `Received signal 15; terminating.`) to stderr. In any container whose name contains `ssh` they are labelled `info`. They are never dropped — they are the login audit trail — and failed or invalid logins keep `error`.
 - **Supervisor image builds** — when the Supervisor builds a locally built add-on, the build output arrives from an `app_builder_<slug>` container on stderr. It is labelled `info` unless the line reports an `ERROR`.
 - **Puppet add-on** — it relays the console of the browser it drives. In any container whose name contains `puppet`, `CONSOLE ERR ...` and `PAGE ERROR ...` are labelled `error`, and `CONSOLE WAR ...` and `REQUEST-FAILED ...` are labelled `warning`.
+- **MCP server add-ons** — servers built on FastMCP print a boxed start banner on stderr. In any container whose name contains `mcp`, a line drawn as a box row (it starts and ends with a box edge such as `│`) is labelled `info`. A Rich traceback is drawn in the same kind of box, so its boxed rows are `info` too; the `ERROR` line that announces it keeps its level.
 
 Default: `true`.
 
@@ -206,7 +208,9 @@ Re-joins multi-line Python log records (tracebacks) into a single record before 
 
 Default: `true`.
 
-Journald stores one entry per stderr line, so a Python traceback from HA Core otherwise arrives as dozens of separate fragment records. A new record starts at the leading timestamp that every real log line carries; continuation lines are appended to the previous record, with a 3-second flush timeout and a 256-line cap.
+Journald stores one entry per stderr line, so a Python traceback from HA Core otherwise arrives as dozens of separate fragment records. A new record starts at the leading timestamp that every real log line carries; continuation lines are appended to the previous record, with a 1-second flush timeout and a 256-line cap.
+
+The last line of a burst is held for that second in case a continuation follows. A line still held when the add-on stops or restarts is lost, which is why the timeout is short (it was 3 seconds before 1.7.2).
 
 Applies to `homeassistant` and `hassio_supervisor`, plus any containers named in `parse_python_log_containers`. It works independently of `parse_ha_log_level`.
 
@@ -220,7 +224,7 @@ join_indented_lines_containers: "app_020296af_onstar2mqtt.*"
 
 Default: unset (no container is affected).
 
-`multiline_python_logs` needs every record to start with a timestamp. Many Node.js add-ons print none: an error is a head line, then an indented stack trace, then an indented object dump closed by `}` — and each of those lines arrives as its own `error` record. For the containers listed here, a new record starts at any line that does not begin with whitespace or a closing bracket (`}`, `]`, `)`); everything else is appended to the previous record, with the same 3-second flush timeout and 256-line cap.
+`multiline_python_logs` needs every record to start with a timestamp. Many Node.js add-ons print none: an error is a head line, then an indented stack trace, then an indented object dump closed by `}` — and each of those lines arrives as its own `error` record. For the containers listed here, a new record starts at any line that does not begin with whitespace or a closing bracket (`}`, `]`, `)`); everything else is appended to the previous record, with the same 1-second flush timeout and a 1024-line cap (object dumps run long).
 
 List only containers whose output really has that shape: an add-on that indents unrelated lines would have them glued to whatever came before. Container-name rules are the same as for `parse_python_log_containers` (`addon_` and `app_` are interchangeable; only letters, digits, and basic regex characters are accepted).
 
